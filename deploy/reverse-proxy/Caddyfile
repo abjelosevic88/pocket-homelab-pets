@@ -1,0 +1,5 @@
+# Pocket Pets behind Caddy. Homepage widgets and linked apps send their own
+# bearer token to /api/*.
+pets.example.com {
+	reverse_proxy pocket-pets:8080
+}
