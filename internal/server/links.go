@@ -21,6 +21,18 @@ var linkOffers = []core.Offer{
 	{Scope: "pets:write", Name: "Log pet care", Description: "Add log entries and weights and mark care done (a vet bill booked elsewhere, a smart scale). It may change only what that app added itself."},
 }
 
+// portable is what Pocket Move may copy out and bring in for a person
+// (docs/move.md in pocket-homelab-core); Register adds move:export/import.
+var portable = &core.Portable{
+	Exports: []core.PortableExport{
+		{Path: "/api/v1/export.json", File: "pets.json", Kind: core.KindPocket, Title: "Your pets with their care plan, health records, weights, vets and other helpers"},
+		{Path: "/api/v1/export.csv", File: "pets.csv", Kind: core.KindCSV, Title: "Your pets' health records as a table"},
+	},
+	Imports: []core.PortableImport{
+		{Path: "/api/v1/import", Kind: core.KindPocket, ContentType: "application/json", MaxBytes: 32 << 20, Title: "Adds the pets, care, records, weights and helpers from another box; what came in before is left alone"},
+	},
+}
+
 type linkRoute struct {
 	methods string
 	path    *regexp.Regexp
@@ -42,6 +54,9 @@ var errLinkScope = errors.New("outside the link's scope")
 
 // linkAllows reports whether a link token with these scopes may make this request.
 func linkAllows(scopes []string, r *http.Request) bool {
+	if portable.LinkAllows(scopes, r) {
+		return true
+	}
 	for _, lr := range linkRoutes {
 		if !strings.Contains(" "+lr.methods+" ", " "+r.Method+" ") || !lr.path.MatchString(r.URL.Path) {
 			continue

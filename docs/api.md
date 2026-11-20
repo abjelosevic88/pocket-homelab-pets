@@ -58,4 +58,4 @@ It uses Pocket Money (`accounts:read`, `transactions:write`), Pocket Calendar (`
 
 ## Settings, data
 
-`GET/PUT /settings`, `GET /settings/system`, `POST /integrations/test {which}`, `POST /notify/test`, `POST /notify/check` (run the daily check now), `GET/POST/DELETE /tokens`, `GET /backup` (admin), `GET /export.json`, `GET /export.csv`, `POST /import`. Health: `GET /healthz`, `/readyz`, `/metrics`.
+`GET/PUT /settings`, `GET /settings/system`, `POST /integrations/test {which}`, `POST /notify/test`, `POST /notify/check` (run the daily check now), `GET/POST/DELETE /tokens`, `GET /backup` (admin), `GET /export.json`, `GET /export.csv`, `POST /import` (an export; importing the same file twice adds nothing), `GET /pocket/portable` (Pocket Move can copy your pets out and bring them in: `move:export` / `move:import` links). Health: `GET /healthz`, `/readyz`, `/metrics`.
