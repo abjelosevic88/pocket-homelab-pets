@@ -170,45 +170,61 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"spent_year": spentYear, "spent_last_year_to_date": lastYear})
 }
 
+// petDay is one day with a person's pets.
+type petDay struct {
+	recs    []store.Record
+	weights []store.Weight
+	due     []store.Care
+	bdays   []map[string]any
+}
+
+// dayOf reads a person's day: what was logged and weighed, the care due
+// that day and the birthdays.
+func (s *Server) dayOf(ctx context.Context, uid int64, date string) (petDay, error) {
+	d := petDay{weights: []store.Weight{}, due: []store.Care{}, bdays: []map[string]any{}}
+	recs, _, err := s.store.ListRecords(ctx, uid, store.RecordFilter{From: date, To: date})
+	if err != nil {
+		return d, err
+	}
+	d.recs = recs
+	all, _ := s.store.ListWeights(ctx, uid, 0, 0)
+	for _, wt := range all {
+		if wt.WeighedOn == date {
+			d.weights = append(d.weights, wt)
+		}
+	}
+	due, _ := s.store.ListCare(ctx, uid, store.CareFilter{Until: date})
+	for _, j := range due {
+		if j.DueOn == date {
+			d.due = append(d.due, j)
+		}
+	}
+	if pets, err := s.store.ListPets(ctx, uid); err == nil {
+		for _, p := range pets {
+			if p.BornOn != "" && len(p.BornOn) == 10 && p.BornOn[5:] == date[5:] && p.BornOn < date && p.PassedOn == "" {
+				age, _ := store.Age(p.BornOn, date)
+				d.bdays = append(d.bdays, map[string]any{"pet_id": p.ID, "name": p.Name, "turns": age})
+			}
+		}
+	}
+	return d, nil
+}
+
 // handleDay is one day with the pets: what was done, weighed and due — what
 // Pocket Day writes into the journal.
 func (s *Server) handleDay(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	uid := actorID(ctx)
 	date := chi.URLParam(r, "date")
 	if !validDate(date) || date == "" {
 		writeErr(w, http.StatusBadRequest, "the date is YYYY-MM-DD")
 		return
 	}
-	recs, _, err := s.store.ListRecords(ctx, uid, store.RecordFilter{From: date, To: date})
+	d, err := s.dayOf(ctx, actorID(ctx), date)
 	if err != nil {
 		s.fail(w, err, "day")
 		return
 	}
-	weights := []store.Weight{}
-	all, _ := s.store.ListWeights(ctx, uid, 0, 0)
-	for _, wt := range all {
-		if wt.WeighedOn == date {
-			weights = append(weights, wt)
-		}
-	}
-	due, _ := s.store.ListCare(ctx, uid, store.CareFilter{Until: date})
-	dueThat := []store.Care{}
-	for _, j := range due {
-		if j.DueOn == date {
-			dueThat = append(dueThat, j)
-		}
-	}
-	bdays := []map[string]any{}
-	if pets, err := s.store.ListPets(ctx, uid); err == nil {
-		for _, p := range pets {
-			if p.BornOn != "" && len(p.BornOn) == 10 && p.BornOn[5:] == date[5:] && p.BornOn < date && p.PassedOn == "" {
-				age, _ := store.Age(p.BornOn, date)
-				bdays = append(bdays, map[string]any{"pet_id": p.ID, "name": p.Name, "turns": age})
-			}
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"date": date, "records": recs, "weights": weights, "due": dueThat, "birthdays": bdays})
+	writeJSON(w, http.StatusOK, map[string]any{"date": date, "records": d.recs, "weights": d.weights, "due": d.due, "birthdays": d.bdays})
 }
 
 // handleSearch looks through pets, care, the log and the vets and sitters.
@@ -224,24 +240,51 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	if limit <= 0 || limit > 50 {
 		limit = 20
 	}
+	f, _ := s.find(ctx, uid, q, limit)
+	writeJSON(w, http.StatusOK, map[string]any{"query": q, "pets": f.pets, "care": f.care, "records": f.recs, "pros": f.pros})
+}
+
+// found is what a search matched.
+type found struct {
+	pets []store.Pet
+	care []store.Care
+	recs []store.Record
+	pros []store.Pro
+}
+
+// find looks through a person's pets, care, log and vets and sitters, at
+// most limit of each. A list that could not be read stays empty; the first
+// error comes back with what was found.
+func (s *Server) find(ctx context.Context, uid int64, q string, limit int) (found, error) {
+	var first error
+	keep := func(err error) {
+		if first == nil {
+			first = err
+		}
+	}
 	lq := strings.ToLower(q)
-	pets := []store.Pet{}
-	ps, _ := s.store.ListPets(ctx, uid)
+	f := found{pets: []store.Pet{}}
+	ps, err := s.store.ListPets(ctx, uid)
+	keep(err)
 	for _, p := range ps {
 		hay := strings.ToLower(strings.Join([]string{p.Name, p.Species, p.Breed, p.Color, p.Microchip, p.PassportNo, p.Insurer, p.PolicyNo, p.Food,
 			p.Allergies, p.Conditions, p.Notes}, " "))
 		if strings.Contains(hay, lq) {
-			pets = append(pets, p)
+			f.pets = append(f.pets, p)
 		}
 	}
-	care, _ := s.store.ListCare(ctx, uid, store.CareFilter{Q: q})
-	recs, _, _ := s.store.ListRecords(ctx, uid, store.RecordFilter{Q: q, Limit: limit})
-	pros, _ := s.store.ListPros(ctx, uid, q)
+	f.care, err = s.store.ListCare(ctx, uid, store.CareFilter{Q: q})
+	keep(err)
+	f.recs, _, err = s.store.ListRecords(ctx, uid, store.RecordFilter{Q: q, Limit: limit})
+	keep(err)
+	f.pros, err = s.store.ListPros(ctx, uid, q)
+	keep(err)
 	cut := func(n int) int {
 		if n > limit {
 			return limit
 		}
 		return n
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"query": q, "pets": pets[:cut(len(pets))], "care": care[:cut(len(care))], "records": recs, "pros": pros[:cut(len(pros))]})
+	f.pets, f.care, f.pros = f.pets[:cut(len(f.pets))], f.care[:cut(len(f.care))], f.pros[:cut(len(f.pros))]
+	return f, first
 }

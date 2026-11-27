@@ -14,7 +14,7 @@ import (
 // Pocket Core app links (docs/links.md in pocket-homelab-core), Pets as the
 // target: another Pocket app the person allowed in Core may act here for
 // them with a pcx_ token, only within these scopes. Every route not listed
-// in linkRoutes stays closed to it (403).
+// in linkRoutes, portable or capabilities stays closed to it (403).
 
 var linkOffers = []core.Offer{
 	{Scope: "pets:read", Name: "See your pets", Description: "Read your pets, their care and when it is due, the health log with vet visits, vaccines and what they cost, weights, vets and sitters — for your journal, calendar, renewals, dashboards and Pocket AI."},
@@ -31,6 +31,19 @@ var portable = &core.Portable{
 	Imports: []core.PortableImport{
 		{Path: "/api/v1/import", Kind: core.KindPocket, ContentType: "application/json", MaxBytes: 32 << 20, Title: "Adds the pets, care, records, weights and helpers from another box; what came in before is left alone"},
 	},
+}
+
+// capabilities are what Pocket Search, Pocket Day and Pocket Hub may ask
+// Pets (docs/capabilities.md in pocket-homelab-core); Register adds the
+// pocket:* offers. The routes are in capabilities.go.
+var capabilities = core.Capabilities{
+	Search: &core.Searchable{What: "Your pets, their care, the health log and your vets and sitters",
+		Kinds: []string{"pet", "care", "record", "vet", "helper"}, Bangs: []string{"pets", "pet"}},
+	Day: &core.DayFeed{Label: "Pets", One: "entry", Many: "entries", Unit: "count",
+		What: "What you wrote in the health log that day, the weighings and your pets' birthdays"},
+	Widget: &core.Widget{Title: "Pet care", What: "Care that is overdue, due today or due soon"},
+	Capture: &core.QuickCapture{Kinds: []core.CaptureKind{{Kind: "record", Label: "Log entry",
+		What: "A new entry in a pet's health log; with more than one pet, start with its name", Fields: []string{"date"}}}},
 }
 
 type linkRoute struct {
@@ -54,7 +67,7 @@ var errLinkScope = errors.New("outside the link's scope")
 
 // linkAllows reports whether a link token with these scopes may make this request.
 func linkAllows(scopes []string, r *http.Request) bool {
-	if portable.LinkAllows(scopes, r) {
+	if portable.LinkAllows(scopes, r) || capabilities.LinkAllows(scopes, r) {
 		return true
 	}
 	for _, lr := range linkRoutes {

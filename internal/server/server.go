@@ -208,12 +208,14 @@ func (s *Server) registerWithCore(ctx context.Context) error {
 	m := core.Manifest{
 		Slug: "pets", Name: "Pocket Pets",
 		Description: "Look after your pets: a profile for each with microchip, passport, food and insurance, care that comes back (vaccines, worming, flea and tick, nails) with reminders before it is due, a health log of vet visits and what they cost, weight over time, and the vets, groomers and sitters you rely on.",
-		Icon:        "/favicon.svg", Version: Version,
+		Icon:        "/favicon.svg", Category: "Home", Version: Version,
 		URL: s.cfg.CoreAppURL, PublicURL: s.cfg.BaseURL, HealthPath: "/healthz", EnvPrefix: "PETS",
 		Publishes: eventTopics,
 		Offers:    linkOffers,
 		Portable:  portable,
 		Uses:      append(linkUses(), core.InferenceUse()),
+
+		Capabilities: capabilities,
 	}
 	if s.cfg.BaseURL != "" {
 		m.OIDC = &core.OIDCRequest{RedirectURIs: []string{s.oidcCallbackURL()}}

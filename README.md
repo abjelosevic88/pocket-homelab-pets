@@ -70,6 +70,8 @@ Set `CORE_URL` and `CORE_REGISTRATION_KEY` and Pets joins the box: people sign i
 
 Other apps can read your pets (`pets:read`: Pocket AI's “when is Luna's next vaccine?”, Pocket Day's journal, Pocket Renewals' list of what runs out) or log for you (`pets:write`: a vet bill booked elsewhere, a smart scale's weight). Events on the bus: `pets.care_done`, `pets.care_due`, `pets.record_added`, `pets.record_saved`, `pets.weight_added`, `pets.pet_saved`, `pets.ending`. Without Core every connection can be made directly with a URL and a token; the Core-only choices stay visible, greyed out.
 
+Pocket Search and Pocket Hub find Pets on their own, with nothing to set up in either: your pets, their care, the health log and your vets and sitters turn up in Search (`!pets rabies`), Hub shows a "Pet care" widget with what is overdue or due soon, and a quick line typed in Hub lands in the health log ("Mia: threw up after dinner"; with one pet the name is not needed). The pets' day is offered the same way (Pocket Day keeps its own, fuller reading through `pets:read` for now). The routes are in [docs/api.md](docs/api.md#pocket-search-pocket-day-and-pocket-hub).
+
 ## Develop
 
 ```sh

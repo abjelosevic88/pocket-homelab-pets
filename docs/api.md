@@ -54,6 +54,17 @@ JSON over HTTP at `/api/v1`. Authenticate with the session cookie, a personal to
 
 Pets offers `pets:read` (overview, due, day, search, spending, pets, care, log, weights, vets and sitters) and `pets:write` (`POST /records`, `PUT/DELETE /records/{id}` and `PUT/DELETE /weights/{id}` for what that app added, `POST /pets/{id}/weights`, `POST /care/{id}/done`). Everything else answers 403 to a link token.
 
+## Pocket Search, Pocket Day and Pocket Hub
+
+Pets answers the four routes every Pocket app can offer (`docs/capabilities.md` in Pocket Core), so Pocket Search, Pocket Day and Pocket Hub find it on their own. Each has its own link scope that opens that one route and nothing else; a signed-in person or a personal token can call them too. Addresses (`url`) are paths in the app.
+
+| Route | Scope | What |
+|---|---|---|
+| `GET /pocket/search?q&limit` | `pocket:search` | `{items}`: pets, care, log entries and vets and sitters matching `q`, the closest first. Each has `id`, `title`, `snippet` (which pet, what, who), `kind` (pet, care, record, vet, helper), `date` (care: when it is due, log entry: its day) and `url` |
+| `GET /pocket/day/{date}` | `pocket:day` | `{date, summary, items}`: the log entries of that day (food and supplies left out), the weighings and the birthdays. An item has `title` ("Rex: Check-up"), `sub` (the vet or the note), `kind`, `amount` and `currency` when it cost something, `url` |
+| `GET /pocket/widget` | `pocket:widget` | `{line, metrics, items, url}`: care that is overdue, due today or due soon. `line` is "1 overdue, 2 due soon" or "Nothing needs doing right now"; the items are the late ones first, then the soonest, with `detail` "3 days overdue" or "In 2 days" |
+| `POST /pocket/capture` | `pocket:capture` | `{request_id, kind: "record", text, date}` adds a log entry of kind `other`, today unless `date` says otherwise, and answers `201 {id, title, url}`. With one pet it is hers. With more, start with the pet's name: "Mia: threw up after dinner" is kept for Mia as "Threw up after dinner", "Mia threw up after dinner" is kept whole; without a name the answer is `400`. More lines become the notes. The same `request_id` again answers the same and adds nothing |
+
 It uses Pocket Money (`accounts:read`, `transactions:write`), Pocket Calendar (`calendar:read`, `calendar:write`), Pocket Tasks (`tasks:write`), Pocket Contacts (`contacts:read`), Pocket Documents (`documents:read`), Pocket Travel (`trips:read`) and Pocket AI inference. Events, each with `user_email`: `pets.care_done`, `pets.care_due`, `pets.record_added`, `pets.record_saved` (an edit), `pets.weight_added`, `pets.pet_saved` (subject `pet:<id>`; `pet_id`, `name`, `species`, `insurer`, `insured_until`, `born_on`, `passed_on`, `archived` — Pocket Renewals picks up the insurance from it) and `pets.ending` (a vaccine or the insurance runs out within 30 days).
 
 ## Settings, data
