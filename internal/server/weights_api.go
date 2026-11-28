@@ -35,12 +35,12 @@ func (s *Server) handleListWeights(w http.ResponseWriter, r *http.Request) {
 	uid := actorID(ctx)
 	pet := int64(queryInt(r, "pet_id"))
 	if pet > 0 {
-		if err := s.store.OwnsPet(ctx, uid, pet); err != nil {
+		if _, err := s.accessPet(ctx, pet); err != nil {
 			s.fail(w, err, "pet")
 			return
 		}
 	}
-	ws, err := s.store.ListWeights(ctx, uid, pet, queryInt(r, "limit"))
+	ws, err := s.store.ListWeightsFor(ctx, uid, s.myShares(ctx), pet, queryInt(r, "limit"))
 	if err != nil {
 		s.fail(w, err, "weights")
 		return
@@ -51,34 +51,37 @@ func (s *Server) handleListWeights(w http.ResponseWriter, r *http.Request) {
 // handleCreateWeight adds a weighing to a pet.
 func (s *Server) handleCreateWeight(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	uid := actorID(ctx)
-	p, err := s.store.GetPet(ctx, uid, idParam(r, "id"))
+	a, err := s.accessPet(ctx, idParam(r, "id")) // the owner and anyone the pet is shared with
 	if err != nil {
 		s.fail(w, err, "pet")
 		return
 	}
+	p := a.pet
 	var in weightInput
 	if err := decode(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	wt := store.Weight{PetID: p.ID, WeighedOn: store.Today(), Source: firstNonEmpty(linkApp(ctx), "web")}
+	wt := store.Weight{PetID: p.ID, WeighedOn: store.Today(), Source: firstNonEmpty(linkApp(ctx), "web"), ByUserID: byMe(ctx, a)}
 	if msg := in.apply(&wt); msg != "" {
 		writeErr(w, http.StatusBadRequest, msg)
 		return
 	}
-	if err := s.store.CreateWeight(ctx, uid, &wt); err != nil {
+	if err := s.store.CreateWeight(ctx, a.owner, &wt); err != nil {
 		s.fail(w, err, "add weight")
 		return
 	}
-	s.publish(ctx, uid, "pets.weight_added", "weight:"+itoa(wt.ID), map[string]any{"weight_id": wt.ID, "pet_id": p.ID, "pet": p.Name, "kg": wt.Kg, "weighed_on": wt.WeighedOn})
+	wt.Mine = a.mine
+	if u := userFrom(ctx); u != nil {
+		wt.ByName = firstNonEmpty(u.Name, u.Email)
+	}
+	s.publish(ctx, a.owner, "pets.weight_added", "weight:"+itoa(wt.ID), byPayload(ctx, a, map[string]any{"weight_id": wt.ID, "pet_id": p.ID, "pet": p.Name, "kg": wt.Kg, "weighed_on": wt.WeighedOn}))
 	writeJSON(w, http.StatusCreated, wt)
 }
 
 func (s *Server) handleUpdateWeight(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	uid := actorID(ctx)
-	wt, err := s.store.GetWeight(ctx, uid, idParam(r, "id"))
+	wt, a, err := s.accessWeight(ctx, idParam(r, "id"), true) // the owner, or whoever weighed
 	if err != nil {
 		s.fail(w, err, "weight")
 		return
@@ -96,7 +99,7 @@ func (s *Server) handleUpdateWeight(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, msg)
 		return
 	}
-	if err := s.store.UpdateWeight(ctx, uid, wt); err != nil {
+	if err := s.store.UpdateWeight(ctx, a.owner, wt); err != nil {
 		s.fail(w, err, "save weight")
 		return
 	}
@@ -105,8 +108,7 @@ func (s *Server) handleUpdateWeight(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteWeight(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	uid := actorID(ctx)
-	wt, err := s.store.GetWeight(ctx, uid, idParam(r, "id"))
+	wt, a, err := s.accessWeight(ctx, idParam(r, "id"), true) // the owner, or whoever weighed
 	if err != nil {
 		s.fail(w, err, "weight")
 		return
@@ -115,7 +117,7 @@ func (s *Server) handleDeleteWeight(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "this app may change only what it added itself")
 		return
 	}
-	if err := s.store.DeleteWeight(ctx, uid, wt.ID); err != nil {
+	if err := s.store.DeleteWeight(ctx, a.owner, wt.ID); err != nil {
 		s.fail(w, err, "delete weight")
 		return
 	}

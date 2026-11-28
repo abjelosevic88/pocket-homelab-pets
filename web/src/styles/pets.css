@@ -325,3 +325,6 @@ button.list-row { width: 100%; background: none; border: 0; font: inherit; color
 
 /* a pet's page on a phone: the details (food, vet, allergies) before the lists */
 @media (max-width: 900px) { .pet-grid.profile > :last-child { order: -1; } }
+
+/* "Shared with Us two" / "From Ana" under a pet's name */
+.share-line { display: inline-flex; align-items: center; gap: 5px; margin-top: 2px; }

@@ -50,7 +50,12 @@ type Pet struct {
 	Sort         int    `json:"sort"`
 	CreatedAt    string `json:"created_at"`
 	UpdatedAt    string `json:"updated_at"`
+	// Share is who else sees the pet and everything under it (Core spaces):
+	// "" only the owner, "household", "space:<n>".
+	Share string `json:"share"`
 
+	Mine      bool    `json:"mine"`       // the person asking owns it
+	OwnerName string  `json:"owner_name"` // who owns it (shown as "From Ana" when not mine)
 	VetName   string  `json:"vet_name"`
 	VetPhone  string  `json:"vet_phone"`
 	Open      int     `json:"open_care"`
@@ -115,6 +120,7 @@ type Care struct {
 	CreatedAt     string `json:"created_at"`
 	UpdatedAt     string `json:"updated_at"`
 
+	Mine       bool   `json:"mine"` // the person asking owns the pet (may change the plan)
 	PetName    string `json:"pet_name"`
 	PetSpecies string `json:"pet_species"`
 	ProName    string `json:"pro_name"`
@@ -146,7 +152,10 @@ type Record struct {
 	ExternalID  string `json:"external_id"`
 	CreatedAt   string `json:"created_at"`
 	UpdatedAt   string `json:"updated_at"`
+	ByUserID    *int64 `json:"by_user_id"` // who wrote it; nil = the owner
 
+	Mine       bool   `json:"mine"`    // the person asking owns the pet
+	ByName     string `json:"by_name"` // who wrote it
 	PetName    string `json:"pet_name"`
 	PetSpecies string `json:"pet_species"`
 	ProName    string `json:"pro_name"`
@@ -165,6 +174,9 @@ type Weight struct {
 	CreatedAt string   `json:"created_at"`
 	Change    *float64 `json:"change"` // kg since the weighing before
 	PetName   string   `json:"pet_name,omitempty"`
+	ByUserID  *int64   `json:"by_user_id"` // who weighed; nil = the owner
+	ByName    string   `json:"by_name"`
+	Mine      bool     `json:"mine"` // the person asking owns the pet
 }
 
 // Attachment is a paper or link kept with a pet or a log entry.

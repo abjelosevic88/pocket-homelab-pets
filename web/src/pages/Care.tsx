@@ -87,14 +87,14 @@ export function CarePage() {
       </div>
       <div className="row wrap toolbar">
         {j.status !== 'done' && <button type="button" className="btn primary" onClick={() => setDone(true)}><Icon name="check" size={15} />Mark done</button>}
-        {j.status !== 'done' && <button type="button" className="btn" onClick={e => setSnooze(rectOf(e.currentTarget))}><Icon name="clock" size={15} />Later</button>}
-        {j.every_n > 0 && j.status !== 'done' && <button type="button" className="btn" onClick={() => act(() => api.post(`${V1}/care/${j.id}/skip`), 'Skipped this time')}><Icon name="repeat" size={15} />Skip this time</button>}
-        {tasksOn && j.status !== 'done' && (data.task_url ? <a className="btn" href={data.task_url} target="_blank" rel="noreferrer"><Icon name="check-square" size={15} />In Pocket Tasks</a>
+        {j.status !== 'done' && j.mine && <button type="button" className="btn" onClick={e => setSnooze(rectOf(e.currentTarget))}><Icon name="clock" size={15} />Later</button>}
+        {j.every_n > 0 && j.status !== 'done' && j.mine && <button type="button" className="btn" onClick={() => act(() => api.post(`${V1}/care/${j.id}/skip`), 'Skipped this time')}><Icon name="repeat" size={15} />Skip this time</button>}
+        {tasksOn && j.status !== 'done' && j.mine && (data.task_url ? <a className="btn" href={data.task_url} target="_blank" rel="noreferrer"><Icon name="check-square" size={15} />In Pocket Tasks</a>
           : <button type="button" className="btn" disabled={!tasksReady} title={tasksReady ? 'Add it to your task list, with its due date' : settings?.tasks_detail}
             onClick={() => act(() => api.post(`${V1}/care/${j.id}/task`), 'Added to Pocket Tasks')}><Icon name="check-square" size={15} />Add to my tasks</button>)}
         <span className="grow" />
-        <button type="button" className="btn ghost" onClick={() => setEdit(true)}><Icon name="edit" size={15} />Edit</button>
-        <button type="button" className="btn ghost danger-text" onClick={() => setDel(true)}><Icon name="trash" size={15} />Delete</button>
+        {j.mine && <button type="button" className="btn ghost" onClick={() => setEdit(true)}><Icon name="edit" size={15} />Edit</button>}
+        {j.mine && <button type="button" className="btn ghost danger-text" onClick={() => setDel(true)}><Icon name="trash" size={15} />Delete</button>}
       </div>
       {snooze && <Menu anchor={snooze} onClose={() => setSnooze(null)} items={[3, 7, 14, 30].map(d => ({ label: `${d} days later`, onSelect: () => act(() => api.post(`${V1}/care/${j.id}/snooze`, { days: d }), `Moved ${d} days`) }))} />}
       <div className="pet-grid">
@@ -106,7 +106,7 @@ export function CarePage() {
             {j.last_done && <div><dt>Last done</dt><dd>{fmtDate(j.last_done)} · {j.done_count} {j.done_count === 1 ? 'time' : 'times'} in all</dd></div>}
             {j.pro_name && <div><dt>Who</dt><dd><Link to={`/pros/${j.pro_id}`}>{j.pro_name}</Link></dd></div>}
             {j.est_cost != null && <div><dt>Usual cost</dt><dd>{money(j.est_cost, j.currency)}</dd></div>}
-            {settings?.calendar_sync && <div><dt>Calendar</dt><dd>{j.cal_event_id ? (data.calendar_url ? <a href={data.calendar_url} target="_blank" rel="noreferrer">On your calendar</a> : 'On your calendar') : j.paused || j.status === 'done' ? 'Not shown' : 'Added within minutes'}</dd></div>}
+            {settings?.calendar_sync && j.mine && <div><dt>Calendar</dt><dd>{j.cal_event_id ? (data.calendar_url ? <a href={data.calendar_url} target="_blank" rel="noreferrer">On your calendar</a> : 'On your calendar') : j.paused || j.status === 'done' ? 'Not shown' : 'Added within minutes'}</dd></div>}
           </dl>
           {j.notes && <p className="notes">{j.notes}</p>}
         </Card>

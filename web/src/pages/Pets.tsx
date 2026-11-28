@@ -11,7 +11,8 @@ import type { Attachment, Care, Pet, PetRecord, Suggestion, Vaccine, Weight } fr
 import { Card, Confirm, Empty, Loading, Modal, errMsg, useAsync, useToast } from '../components/ui'
 import { Icon } from '../components/icons'
 import { AttachModal, CareModal, PetModal, RecordModal, SuggestModal, WeightModal } from '../components/Forms'
-import { CareRow, PetBadge, PetRow, RecordRow } from '../components/Rows'
+import { CareRow, PetBadge, PetRow, RecordRow, byText, useShareText } from '../components/Rows'
+import { LinkedFrom } from '../pocket-ui/LinkedFrom'
 import { WeightChart } from '../components/WeightChart'
 import { openCreate, useCrumb } from '../components/Layout'
 
@@ -44,6 +45,8 @@ export function PetPage() {
   useOnChange(reload)
   const [modal, setModal] = useState<'' | 'edit' | 'care' | 'record' | 'suggest' | 'attach' | 'delete' | 'weigh' | 'sitter'>('')
   const [weight, setWeight] = useState<Weight | null>(null)
+  const { user } = useApp()
+  const shareText = useShareText(data?.pet)
   useCrumb(data?.pet.name)
   if (error) return <div className="callout danger"><Icon name="alert" size={15} />{error}</div>
   if (!data) return <Loading />
@@ -51,6 +54,9 @@ export function PetPage() {
   const unit = settings?.weight_unit || 'kg'
   const open = data.care.filter(j => j.status !== 'done')
   const gone = !!p.passed_on || p.archived
+  const mine = p.mine // someone the pet is shared with looks after it; changing it stays with the owner
+  const shared = !mine || !!p.share
+  const canEdit = (x: { by_user_id: number | null }) => mine || (!!user && x.by_user_id === user.id)
   const detach = async (a: Attachment) => { try { await api.del(`${V1}/attachments/${a.id}`); reload() } catch (e) { toast(errMsg(e), 'err') } }
   const age = ageText(p)
   const rows: [string, React.ReactNode][] = [
@@ -75,30 +81,31 @@ export function PetPage() {
         <div className="grow">
           <h1 className="pet-title">{p.name}{p.passed_on ? <span className="badge">in memory</span> : p.archived ? <span className="badge">archived</span> : null}</h1>
           <p className="muted">{[p.breed || SPECIES_NAME[p.species], age, p.weight && weightText(p.weight.kg, unit)].filter(Boolean).join(' · ')}</p>
+          {shareText && <p className="muted small share-line"><Icon name="users" size={13} />{shareText}</p>}
         </div>
       </div>
       <div className="row wrap toolbar">
         <button type="button" className="btn primary" onClick={() => setModal('record')}><Icon name="note" size={15} />Add to the log</button>
         {!gone && <button type="button" className="btn" onClick={() => setModal('weigh')}><Icon name="scale" size={15} />Weigh</button>}
-        {!gone && <button type="button" className="btn" onClick={() => setModal('suggest')}><Icon name="sparkles" size={15} />Usual care</button>}
+        {!gone && mine && <button type="button" className="btn" onClick={() => setModal('suggest')}><Icon name="sparkles" size={15} />Usual care</button>}
         {!gone && <button type="button" className="btn" onClick={() => setModal('sitter')}><Icon name="file" size={15} />For the sitter</button>}
         <span className="grow" />
-        <button type="button" className="btn ghost" onClick={() => setModal('edit')}><Icon name="edit" size={15} />Edit</button>
-        <button type="button" className="btn ghost danger-text" onClick={() => setModal('delete')}><Icon name="trash" size={15} />Delete</button>
+        {mine && <button type="button" className="btn ghost" onClick={() => setModal('edit')}><Icon name="edit" size={15} />Edit</button>}
+        {mine && <button type="button" className="btn ghost danger-text" onClick={() => setModal('delete')}><Icon name="trash" size={15} />Delete</button>}
       </div>
       {data.insurance === 'ending' && !gone && <div className="callout warn"><Icon name="shield" size={15} /><div>The insurance{p.insurer ? ` with ${p.insurer}` : ''} ends on {fmtDate(p.insured_until)}. Renew it before then to stay covered.</div></div>}
       <div className="pet-grid profile">
         <div className="stack">
-          <Card title="Care" flush actions={!gone && <button type="button" className="btn ghost sm" onClick={() => setModal('care')}><Icon name="plus" size={14} />Add</button>}>
+          <Card title="Care" flush actions={!gone && mine && <button type="button" className="btn ghost sm" onClick={() => setModal('care')}><Icon name="plus" size={14} />Add</button>}>
             {open.length === 0 ? (
               <div className="pad stack">
                 <p className="muted">{gone ? 'No care planned.' : 'No care planned yet.'}</p>
-                {!gone && data.suggestions.length > 0 && <div className="row wrap"><button type="button" className="btn sm" onClick={() => setModal('suggest')}><Icon name="sparkles" size={14} />See the usual care for a {(SPECIES_NAME[p.species] || 'pet').toLowerCase()}</button><span className="muted small">e.g. {data.suggestions[0].title.toLowerCase()}</span></div>}
+                {!gone && mine && data.suggestions.length > 0 && <div className="row wrap"><button type="button" className="btn sm" onClick={() => setModal('suggest')}><Icon name="sparkles" size={14} />See the usual care for a {(SPECIES_NAME[p.species] || 'pet').toLowerCase()}</button><span className="muted small">e.g. {data.suggestions[0].title.toLowerCase()}</span></div>}
               </div>
             ) : <div className="list">{open.map(j => <CareRow key={j.id} care={j} showPet={false} onChanged={reload} />)}</div>}
           </Card>
           <Card title="Health log" sub={data.records.length ? `${data.records.length} entries` : undefined} flush>
-            {data.records.length === 0 ? <p className="muted pad">Nothing logged yet.</p> : <div className="list">{data.records.slice(0, 30).map(r => <RecordRow key={r.id} r={r} showPet={false} />)}</div>}
+            {data.records.length === 0 ? <p className="muted pad">Nothing logged yet.</p> : <div className="list">{data.records.slice(0, 30).map(r => <RecordRow key={r.id} r={r} showPet={false} showBy={shared} />)}</div>}
             {data.records.length > 30 && <div className="pad"><Link to="/log" className="btn sm">All entries in the log</Link></div>}
           </Card>
         </div>
@@ -106,6 +113,7 @@ export function PetPage() {
           <Card title="Details">
             <dl className="set-dl">{rows.filter(([, v]) => v).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
             {p.notes && <p className="notes">{p.notes}</p>}
+            <LinkedFrom kind="pet" id={p.id} />
           </Card>
           {data.vaccines.length > 0 && <Card title="Vaccines" sub="The latest of each" flush>
             <div className="list">{data.vaccines.map(v => (
@@ -118,22 +126,24 @@ export function PetPage() {
           <Card title="Weight" sub={p.weight ? `${weightText(p.weight.kg, unit)} on ${fmtDate(p.weight.weighed_on)}` : undefined} flush actions={!gone && <button type="button" className="btn ghost sm" onClick={() => setModal('weigh')}><Icon name="plus" size={14} />Weigh</button>}>
             {data.weights.length === 0 ? <p className="muted pad">Weigh {p.name} now and then: a slow change is easy to miss and often the first sign of trouble.</p> : <>
               {data.weights.length > 1 && <div className="pad-x"><WeightChart weights={data.weights} unit={unit} /></div>}
-              <div className="list">{data.weights.slice(0, 6).map(w => (
-                <button key={w.id} type="button" className="list-row" onClick={() => setWeight(w)}>
+              <div className="list">{data.weights.slice(0, 6).map(w => {
+                const inner = <>
                   <span className="list-ico"><Icon name="scale" size={16} /></span>
-                  <span className="grow row-main"><span className="row-title">{weightText(w.kg, unit)}</span><span className="muted small">{fmtDate(w.weighed_on)}{w.note ? ` · ${w.note}` : ''}</span></span>
+                  <span className="grow row-main"><span className="row-title">{weightText(w.kg, unit)}</span><span className="muted small">{[fmtDate(w.weighed_on), w.note, shared && byText(w)].filter(Boolean).join(' · ')}</span></span>
                   {w.change != null && w.change !== 0 && <span className="muted small tnum">{weightText(w.change, unit, true)}</span>}
-                </button>))}</div>
+                </>
+                return canEdit(w) ? <button key={w.id} type="button" className="list-row" onClick={() => setWeight(w)}>{inner}</button> : <div key={w.id} className="list-row">{inner}</div>
+              })}</div>
             </>}
           </Card>
-          <Card title="Papers and links" sub="Pet passport, lab results, invoices" flush actions={<button type="button" className="btn ghost sm" onClick={() => setModal('attach')}><Icon name="plus" size={14} />Add</button>}>
+          <Card title="Papers and links" sub="Pet passport, lab results, invoices" flush actions={mine && <button type="button" className="btn ghost sm" onClick={() => setModal('attach')}><Icon name="plus" size={14} />Add</button>}>
             {data.attachments.length === 0 ? <p className="muted pad">{settings?.documents_mode !== 'off' ? 'Keep the pet passport scan or lab results from Pocket Documents, or a web link.' : 'Keep a web link to the passport scan or lab results.'}</p>
               : <div className="list">{data.attachments.map(a => (
                 <div key={a.id} className="list-row">
                   <span className="list-ico"><Icon name={a.kind === 'document' ? 'file' : 'link'} size={16} /></span>
                   <span className="grow row-main">{a.open_url ? <a href={a.open_url} target="_blank" rel="noreferrer" className="row-title">{a.title}</a> : <span className="row-title">{a.title}</span>}
                     <span className="muted small">{a.kind === 'document' ? 'Pocket Documents' : (a.url.replace(/^https?:\/\//, '').split('/')[0])}</span></span>
-                  <button type="button" className="btn ghost sm icon-only" onClick={() => detach(a)} aria-label={`Remove ${a.title}`} title="Remove"><Icon name="x" size={14} /></button>
+                  {mine && <button type="button" className="btn ghost sm icon-only" onClick={() => detach(a)} aria-label={`Remove ${a.title}`} title="Remove"><Icon name="x" size={14} /></button>}
                 </div>))}</div>}
           </Card>
         </div>

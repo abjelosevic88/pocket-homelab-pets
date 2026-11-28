@@ -17,7 +17,7 @@ JSON over HTTP at `/api/v1`. Authenticate with the session cookie, a personal to
 
 | Route | What |
 |---|---|
-| `GET/POST /pets`, `GET/PUT/DELETE /pets/{id}` | `name`, `species` (dog, cat, rabbit, rodent, bird, fish, reptile, horse, other), `breed`, `sex` (male, female, ""), `neutered`, `born_on`, `color`, `microchip`, `passport_no`, `food`, `allergies`, `conditions`, `insurer`, `policy_no`, `insured_until`, `vet_id`, `currency`, `money_tag`, `notes`, `passed_on` (pauses its care), `archived`, `sort`. GET adds its care, log, weights, the latest vaccine of each name, insurance state, attachments and suggestions |
+| `GET/POST /pets`, `GET/PUT/DELETE /pets/{id}` | `name`, `species` (dog, cat, rabbit, rodent, bird, fish, reptile, horse, other), `breed`, `sex` (male, female, ""), `neutered`, `born_on`, `color`, `microchip`, `passport_no`, `food`, `allergies`, `conditions`, `insurer`, `policy_no`, `insured_until`, `vet_id`, `currency`, `money_tag`, `notes`, `passed_on` (pauses its care), `archived`, `sort`, `share` (see Sharing). GET adds its care, log, weights, the latest vaccine of each name, insurance state, attachments and suggestions; every pet says `mine` and `owner_name` |
 | `POST /pets/{id}/weights` | `{kg, weighed_on, note}` |
 | `GET /weights?pet_id&limit`, `PUT/DELETE /weights/{id}` | Newest first, each with `change` (kg since the one before) |
 | `GET /templates?pet_id` or `?species` | The usual care for the species (senior check-ups for older dogs and cats) |
@@ -25,6 +25,16 @@ JSON over HTTP at `/api/v1`. Authenticate with the session cookie, a personal to
 | `GET /breeds` | Breeds used so far |
 | `GET/POST /pros`, `GET/PUT/DELETE /pros/{id}`, `POST /pros/from-contact {contact_id, role}` | `name`, `role` (vet, groomer, sitter, walker, boarding, trainer, shop, other), `company`, `phone`, `email`, `website`, `address`, `emergency` (24/7), `rating` 0–5, `notes`, `contact_id` |
 | `POST /attachments`, `DELETE /attachments/{id}` | `{owner_kind: pet|record, owner_id, kind: document|url, ref (Pocket Documents id) or url, title}` |
+
+## Sharing
+
+A pet's `share` is who else sees it, the same in every Pocket app (Pocket Core `docs/spaces.md`): `""` only you (the default), `"household"` everyone with an account on the box, `"space:<n>"` a space made in Core (a partner, the kids). Everything under the pet — care, log entries, weights, papers — follows the pet and stays the owner's.
+
+- Lists, search, the day, the widget, quick capture, spending, the overview and the daily message include the pets shared with you; Core is asked once per request (cached 30 s), so someone taken out of a space loses the pet within half a minute. Without Core nothing is shared.
+- People the pet is shared with may read everything and **look after it**: `POST /care/{id}/done`, `POST /records`, `POST /pets/{id}/weights`, and change or delete the entries and weighings they wrote. Log entries and weighings carry `by_user_id` and `by_name`; a cost they enter is booked in their own Pocket Money.
+- **The owner only**: changing or deleting the pet and its `share`, the care plan (add, change, skip, snooze, delete, add to Tasks), papers and links, and changing anyone else's entries. Someone the pet is shared with gets `403`; anyone else `404`.
+- Exports, imports (a `share` in a file is dropped) and calendar events stay per person; events about a shared pet go to its owner, with `by_email` when someone else did it.
+- `GET /pocket/spaces` answers the share picker (`{choices: [{value, label, detail}]}`), `GET /pocket/backlinks?kind=pet&id=` the "Linked from" list.
 
 ## Care
 

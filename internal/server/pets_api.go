@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 
+	core "github.com/abjelosevic88/pocket-homelab-core/sdk"
 	"github.com/abjelosevic88/pocket-homelab-pets/internal/store"
 )
 
@@ -102,6 +103,7 @@ type petInput struct {
 	PassedOn     *string `json:"passed_on"`
 	Archived     *bool   `json:"archived"`
 	Sort         *int    `json:"sort"`
+	Share        *string `json:"share"`
 }
 
 func (in petInput) apply(p *store.Pet, keys map[string]bool) string {
@@ -137,7 +139,12 @@ func (in petInput) apply(p *store.Pet, keys map[string]bool) string {
 	if in.Sort != nil {
 		p.Sort = *in.Sort
 	}
+	if in.Share != nil {
+		p.Share = strings.TrimSpace(*in.Share)
+	}
 	switch {
+	case !core.ValidShare(p.Share):
+		return "share is \"\" (only me), \"household\" or \"space:<n>\""
 	case p.Name == "" || len(p.Name) > 80:
 		return "a pet needs a name (up to 80 characters)"
 	case !oneOf(p.Species, species):
@@ -157,7 +164,7 @@ func (in petInput) apply(p *store.Pet, keys map[string]bool) string {
 }
 
 func (s *Server) handleListPets(w http.ResponseWriter, r *http.Request) {
-	ps, err := s.store.ListPets(r.Context(), actorID(r.Context()))
+	ps, err := s.store.ListPetsFor(r.Context(), actorID(r.Context()), s.myShares(r.Context()))
 	if err != nil {
 		s.fail(w, err, "pets")
 		return
@@ -204,16 +211,26 @@ func vaccineViews(recs []store.Record, today string) []map[string]any {
 func (s *Server) handleGetPet(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := actorID(ctx)
-	p, err := s.store.GetPet(ctx, uid, idParam(r, "id"))
+	a, err := s.accessPet(ctx, idParam(r, "id"))
 	if err != nil {
 		s.fail(w, err, "pet")
 		return
 	}
+	p, owner := a.pet, a.owner // everything under the pet is kept under its owner
 	today := store.Today()
-	care, _ := s.store.ListCare(ctx, uid, store.CareFilter{PetID: p.ID, All: true})
-	recs, _, _ := s.store.ListRecords(ctx, uid, store.RecordFilter{PetID: p.ID, Limit: 200})
-	weights, _ := s.store.ListWeights(ctx, uid, p.ID, 0)
-	atts, _ := s.store.ListAttachments(ctx, uid, "pet", p.ID)
+	care, _ := s.store.ListCare(ctx, owner, store.CareFilter{PetID: p.ID, All: true})
+	recs, _, _ := s.store.ListRecords(ctx, owner, store.RecordFilter{PetID: p.ID, Limit: 200})
+	weights, _ := s.store.ListWeights(ctx, owner, p.ID, 0)
+	atts, _ := s.store.ListAttachments(ctx, owner, "pet", p.ID)
+	for i := range care {
+		care[i].Mine = a.mine
+	}
+	for i := range recs {
+		recs[i].Mine = a.mine
+	}
+	for i := range weights {
+		weights[i].Mine = a.mine
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"pet": p, "care": care, "records": recs, "weights": weights, "vaccines": vaccineViews(recs, today),
 		"insurance": insuranceState(p.InsuredUntil, today), "attachments": s.attachmentViews(ctx, uid, atts), "suggestions": templatesFor(p)})
 }
@@ -245,6 +262,10 @@ func (s *Server) handleCreatePet(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpdatePet(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := actorID(ctx)
+	if _, err := s.ownPet(ctx, idParam(r, "id")); err != nil { // the pet and its share are the owner's
+		s.fail(w, err, "pet")
+		return
+	}
 	p, err := s.store.GetPet(ctx, uid, idParam(r, "id"))
 	if err != nil {
 		s.fail(w, err, "pet")
@@ -276,6 +297,11 @@ func (s *Server) petSaved(ctx context.Context, uid int64, p *store.Pet) {
 	if p == nil {
 		return
 	}
+	if u := userFrom(ctx); u != nil && s.core.Configured() { // what the pet's notes point to, for "Linked from" elsewhere
+		go func(email string, from core.RefFrom, to []string) {
+			_, _ = s.core.SetRefs(context.WithoutCancel(ctx), email, from, to)
+		}(u.Email, core.RefFrom{URI: core.URI("pets", "pet", itoa(p.ID)), Title: p.Name}, core.FindLinks(p.Notes))
+	}
 	s.publish(ctx, uid, "pets.pet_saved", "pet:"+itoa(p.ID), map[string]any{"pet_id": p.ID, "name": p.Name, "species": p.Species,
 		"insurer": p.Insurer, "insured_until": p.InsuredUntil, "born_on": p.BornOn, "passed_on": p.PassedOn, "archived": p.Archived})
 }
@@ -284,7 +310,7 @@ func (s *Server) handleDeletePet(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := actorID(ctx)
 	id := idParam(r, "id")
-	if err := s.store.OwnsPet(ctx, uid, id); err != nil {
+	if _, err := s.ownPet(ctx, id); err != nil {
 		s.fail(w, err, "pet")
 		return
 	}
@@ -294,6 +320,9 @@ func (s *Server) handleDeletePet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.dropCalendarEvents(uid, care)
+	if u := userFrom(ctx); u != nil && s.core.Configured() {
+		go func(email, uri string) { _ = s.core.DropRefs(context.WithoutCancel(ctx), email, uri) }(u.Email, core.URI("pets", "pet", itoa(id)))
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -311,11 +340,12 @@ func (s *Server) handleTemplates(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	p := &store.Pet{Species: firstNonEmpty(r.URL.Query().Get("species"), "other"), BornOn: r.URL.Query().Get("born_on")}
 	if id := int64(queryInt(r, "pet_id")); id > 0 {
-		var err error
-		if p, err = s.store.GetPet(ctx, actorID(ctx), id); err != nil {
+		a, err := s.accessPet(ctx, id)
+		if err != nil {
 			s.fail(w, err, "pet")
 			return
 		}
+		p = a.pet
 	}
 	writeJSON(w, http.StatusOK, templatesFor(p))
 }

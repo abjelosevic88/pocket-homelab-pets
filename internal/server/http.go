@@ -146,6 +146,10 @@ func (s *Server) Router() http.Handler {
 			r.Get("/pocket/day/{date}", core.DayHandler(s.pocketDay))
 			r.Get("/pocket/widget", core.WidgetHandler(s.pocketWidget))
 			r.Post("/pocket/capture", capabilities.Capture.CaptureHandler(s.pocketCapture))
+
+			// sharing with a partner or a space (sharing.go) and "Linked from"
+			r.Get(strings.TrimPrefix(core.SpacesPath, "/api/v1"), s.core.SpacesHandler(meEmail))
+			r.Get(strings.TrimPrefix(core.BacklinksPath, "/api/v1"), s.core.BacklinksHandler("pets", meEmail))
 		})
 	})
 
@@ -192,6 +196,9 @@ func (s *Server) fail(w http.ResponseWriter, err error, context string) {
 		return
 	case errors.Is(err, store.ErrConflict), errors.Is(err, core.ErrOperationConflict):
 		writeErr(w, http.StatusConflict, "already exists")
+		return
+	case errors.Is(err, errOwnerOnly):
+		writeErr(w, http.StatusForbidden, errOwnerOnly.Error())
 		return
 	}
 	s.log.Error(context, "err", err)

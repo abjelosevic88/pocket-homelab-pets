@@ -132,12 +132,14 @@ type CareFilter struct {
 	Q     string
 	All   bool // include finished one-offs
 	Until string
+	// Shares adds the care of pets shared into these spaces (Core spaces).
+	Shares []string
 }
 
 // ListCare lists a person's care, soonest first.
 func (s *Store) ListCare(ctx context.Context, uid int64, f CareFilter) ([]Care, error) {
-	q := `SELECT ` + careCols + careFrom + ` WHERE j.user_id = ?`
-	args := []any{uid}
+	where, args := visible("j", "h", uid, f.Shares)
+	q := `SELECT ` + careCols + careFrom + ` WHERE ` + where
 	if f.PetID > 0 {
 		q += ` AND j.pet_id = ?`
 		args = append(args, f.PetID)
@@ -170,6 +172,7 @@ func (s *Store) ListCare(ctx context.Context, uid int64, f CareFilter) ([]Care, 
 		if err != nil {
 			return nil, err
 		}
+		j.Mine = j.UserID == uid
 		out = append(out, *j)
 	}
 	return out, rows.Err()
@@ -180,9 +183,18 @@ func (s *Store) ActiveCare(ctx context.Context, uid int64) ([]Care, error) {
 	return s.ListCare(ctx, uid, CareFilter{})
 }
 
-// GetCare reads one piece of care.
+// GetCare reads one piece of the person's own care.
 func (s *Store) GetCare(ctx context.Context, uid, id int64) (*Care, error) {
 	j, err := scanCare(s.DB.QueryRowContext(ctx, `SELECT `+careCols+careFrom+` WHERE j.id = ? AND j.user_id = ?`, id, uid))
+	if j != nil {
+		j.Mine = true
+	}
+	return j, notFound(err)
+}
+
+// GetCareAny reads care whoever owns it, for the sharing check.
+func (s *Store) GetCareAny(ctx context.Context, id int64) (*Care, error) {
+	j, err := scanCare(s.DB.QueryRowContext(ctx, `SELECT `+careCols+careFrom+` WHERE j.id = ?`, id))
 	return j, notFound(err)
 }
 
@@ -287,18 +299,19 @@ func (s *Store) CompleteCare(ctx context.Context, uid int64, j *Care, date strin
 // ---------- the health log ----------
 
 const recordCols = `r.id, r.user_id, r.pet_id, r.care_id, r.pro_id, r.date, r.kind, r.title, r.notes, r.valid_until, r.cost, r.currency, r.money_tx_id, r.money_user_id,
-	r.source, r.external_id, r.created_at, r.updated_at, h.name, h.species, COALESCE(p.name, ''), COALESCE(j.title, '')`
+	r.source, r.external_id, r.created_at, r.updated_at, r.by_user_id, COALESCE(NULLIF(bu.name, ''), bu.email, ''), h.name, h.species, COALESCE(p.name, ''), COALESCE(j.title, '')`
 
-const recordFrom = ` FROM records r JOIN pets h ON h.id = r.pet_id LEFT JOIN pros p ON p.id = r.pro_id LEFT JOIN care j ON j.id = r.care_id`
+const recordFrom = ` FROM records r JOIN pets h ON h.id = r.pet_id LEFT JOIN pros p ON p.id = r.pro_id LEFT JOIN care j ON j.id = r.care_id
+	LEFT JOIN users bu ON bu.id = COALESCE(r.by_user_id, r.user_id)`
 
 func scanRecord(row interface{ Scan(...any) error }) (*Record, error) {
 	var r Record
-	var care, pro, tx, txu sql.NullInt64
+	var care, pro, tx, txu, by sql.NullInt64
 	if err := row.Scan(&r.ID, &r.UserID, &r.PetID, &care, &pro, &r.Date, &r.Kind, &r.Title, &r.Notes, &r.ValidUntil, &r.Cost, &r.Currency, &tx, &txu,
-		&r.Source, &r.ExternalID, &r.CreatedAt, &r.UpdatedAt, &r.PetName, &r.PetSpecies, &r.ProName, &r.CareTitle); err != nil {
+		&r.Source, &r.ExternalID, &r.CreatedAt, &r.UpdatedAt, &by, &r.ByName, &r.PetName, &r.PetSpecies, &r.ProName, &r.CareTitle); err != nil {
 		return nil, err
 	}
-	r.CareID, r.ProID, r.MoneyTxID, r.MoneyUserID = scanID(care), scanID(pro), scanID(tx), scanID(txu)
+	r.CareID, r.ProID, r.MoneyTxID, r.MoneyUserID, r.ByUserID = scanID(care), scanID(pro), scanID(tx), scanID(txu), scanID(by)
 	return &r, nil
 }
 
@@ -313,12 +326,14 @@ type RecordFilter struct {
 	Q      string
 	Limit  int
 	Offset int
+	// Shares adds the log of pets shared into these spaces (Core spaces).
+	Shares []string
 }
 
 // ListRecords lists the log, newest first, with the total count.
 func (s *Store) ListRecords(ctx context.Context, uid int64, f RecordFilter) ([]Record, int, error) {
-	where := ` WHERE r.user_id = ?`
-	args := []any{uid}
+	vis, args := visible("r", "h", uid, f.Shares)
+	where := ` WHERE ` + vis
 	add := func(cond string, v any) { where += cond; args = append(args, v) }
 	if f.PetID > 0 {
 		add(` AND r.pet_id = ?`, f.PetID)
@@ -363,20 +378,35 @@ func (s *Store) ListRecords(ctx context.Context, uid int64, f RecordFilter) ([]R
 		if err != nil {
 			return nil, 0, err
 		}
+		r.Mine = r.UserID == uid
 		out = append(out, *r)
 	}
 	return out, total, rows.Err()
 }
 
-// GetRecord reads one log entry.
+// GetRecord reads one log entry kept under the person (the pet's owner).
 func (s *Store) GetRecord(ctx context.Context, uid, id int64) (*Record, error) {
 	r, err := scanRecord(s.DB.QueryRowContext(ctx, `SELECT `+recordCols+recordFrom+` WHERE r.id = ? AND r.user_id = ?`, id, uid))
+	if r != nil {
+		r.Mine = true
+	}
 	return r, notFound(err)
 }
 
-// RecordByExternalID finds an imported entry.
+// GetRecordAny reads a log entry whoever owns the pet, for the sharing check.
+func (s *Store) GetRecordAny(ctx context.Context, id int64) (*Record, error) {
+	r, err := scanRecord(s.DB.QueryRowContext(ctx, `SELECT `+recordCols+recordFrom+` WHERE r.id = ?`, id))
+	return r, notFound(err)
+}
+
+// RecordByExternalID finds an imported entry the person wrote: on their own
+// pet, or on a pet shared with them.
 func (s *Store) RecordByExternalID(ctx context.Context, uid int64, ext string) (*Record, error) {
-	r, err := scanRecord(s.DB.QueryRowContext(ctx, `SELECT `+recordCols+recordFrom+` WHERE r.user_id = ? AND r.external_id = ?`, uid, ext))
+	r, err := scanRecord(s.DB.QueryRowContext(ctx, `SELECT `+recordCols+recordFrom+` WHERE r.external_id = ?
+		AND ((r.user_id = ? AND (r.by_user_id IS NULL OR r.by_user_id = ?)) OR r.by_user_id = ?) ORDER BY r.id LIMIT 1`, ext, uid, uid, uid))
+	if r != nil {
+		r.Mine = r.UserID == uid
+	}
 	return r, notFound(err)
 }
 
@@ -399,9 +429,9 @@ func (s *Store) insertRecord(ctx context.Context, x execer, uid int64, r *Record
 	if r.Source == "" {
 		r.Source = "web"
 	}
-	res, err := x.ExecContext(ctx, `INSERT INTO records (user_id, pet_id, care_id, pro_id, date, kind, title, notes, valid_until, cost, currency, source, external_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, uid, r.PetID, nullID(r.CareID), nullID(r.ProID), r.Date, r.Kind, r.Title, r.Notes, r.ValidUntil,
-		r.Cost, r.Currency, r.Source, r.ExternalID)
+	res, err := x.ExecContext(ctx, `INSERT INTO records (user_id, pet_id, care_id, pro_id, date, kind, title, notes, valid_until, cost, currency, source, external_id, by_user_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, uid, r.PetID, nullID(r.CareID), nullID(r.ProID), r.Date, r.Kind, r.Title, r.Notes, r.ValidUntil,
+		r.Cost, r.Currency, r.Source, r.ExternalID, nullID(r.ByUserID))
 	if err != nil {
 		return conflict(err)
 	}
@@ -428,10 +458,12 @@ func (s *Store) UpdateRecord(ctx context.Context, uid int64, r *Record) error {
 }
 
 // SetRecordMoney remembers (or forgets, with nil) the Pocket Money booking.
-func (s *Store) SetRecordMoney(ctx context.Context, uid, id int64, tx *int64) error {
+// uid is the pet's owner (whose row it is), payer the person in whose Pocket
+// Money the cost was booked.
+func (s *Store) SetRecordMoney(ctx context.Context, uid, id int64, tx *int64, payer int64) error {
 	var who any
 	if tx != nil {
-		who = uid
+		who = payer
 	}
 	_, err := s.DB.ExecContext(ctx, `UPDATE records SET money_tx_id = ?, money_user_id = ? WHERE id = ? AND user_id = ?`, nullID(tx), who, id, uid)
 	return err
@@ -456,14 +488,16 @@ type SpendRow struct {
 
 // Spending sums the log by month, kind or pet between two dates.
 // by is "month" | "kind" | "year" | "pet"; never user input in SQL.
-func (s *Store) Spending(ctx context.Context, uid, petID int64, by, from, to string) ([]SpendRow, error) {
+// shares adds the pets shared into those spaces (Core spaces).
+func (s *Store) Spending(ctx context.Context, uid int64, shares []string, petID int64, by, from, to string) ([]SpendRow, error) {
 	key := map[string]string{"month": "substr(r.date, 1, 7)", "year": "substr(r.date, 1, 4)", "kind": "r.kind", "pet": "h.name"}[by]
 	if key == "" {
 		key = "substr(r.date, 1, 7)"
 	}
+	vis, args := visible("r", "h", uid, shares)
 	q := `SELECT ` + key + `, r.currency, COALESCE(SUM(r.cost), 0), COUNT(1) FROM records r JOIN pets h ON h.id = r.pet_id
-		WHERE r.user_id = ? AND r.date >= ? AND r.date <= ? AND r.cost > 0`
-	args := []any{uid, from, to}
+		WHERE ` + vis + ` AND r.date >= ? AND r.date <= ? AND r.cost > 0`
+	args = append(args, from, to)
 	if petID > 0 {
 		q += ` AND r.pet_id = ?`
 		args = append(args, petID)

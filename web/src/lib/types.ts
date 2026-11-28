@@ -21,7 +21,7 @@ export type Settings = ConnFields & {
 
 export type Species = 'dog' | 'cat' | 'rabbit' | 'rodent' | 'bird' | 'fish' | 'reptile' | 'horse' | 'other'
 
-export interface Weight { id: number; pet_id: number; weighed_on: string; kg: number; note: string; source: string; created_at: string; change: number | null; pet_name?: string }
+export interface Weight { id: number; pet_id: number; weighed_on: string; kg: number; note: string; source: string; created_at: string; change: number | null; pet_name?: string; by_user_id: number | null; by_name: string; mine: boolean }
 
 export interface Pet {
   id: number; name: string; species: Species; breed: string; sex: '' | 'male' | 'female'; neutered: boolean; born_on: string; color: string
@@ -29,6 +29,8 @@ export interface Pet {
   vet_id: number | null; currency: string; money_tag: string; notes: string; passed_on: string; archived: boolean; sort: number; created_at: string; updated_at: string
   vet_name: string; vet_phone: string; open_care: number; overdue: number; due_soon: number; next_due: string; last_visit: string; weight: Weight | null
   spent_year: number; age_years: number | null; age_months: number | null; next_birthday: string
+  /** Who else sees it (Pocket Core spaces): "" only me, "household", "space:<n>". */
+  share: string; mine: boolean; owner_name: string
 }
 
 export interface Pro {
@@ -43,12 +45,14 @@ export interface Care {
   due_on: string; soon_days: number; est_cost: number | null; last_done: string; done_count: number; paused: boolean; finished_at: string
   cal_event_id: number | null; task_id: number | null; source: string; created_at: string; updated_at: string
   pet_name: string; pet_species: Species; pro_name: string; currency: string; status: CareStatus; days_left: number
+  mine: boolean
 }
 
 export interface PetRecord {
   id: number; pet_id: number; care_id: number | null; pro_id: number | null; date: string; kind: string; title: string; notes: string; valid_until: string
   cost: number; currency: string; money_tx_id: number | null; money_user_id: number | null; source: string; external_id: string; created_at: string; updated_at: string
   pet_name: string; pet_species: Species; pro_name: string; care_title: string
+  by_user_id: number | null; by_name: string; mine: boolean
 }
 
 export interface Attachment { id: number; owner_kind: 'pet' | 'record'; owner_id: number; kind: 'document' | 'url'; ref: string; title: string; url: string; created_at: string; open_url: string }

@@ -4,8 +4,22 @@ import { Link } from 'react-router-dom'
 import { CARE_KIND_ICON, RECORD_KIND_ICON, RECORD_KIND_NAME, SPECIES_ICON, ageText, dueText, money, repeatText } from '../lib/pets'
 import { fmtDate } from '../lib/format'
 import type { Care, Pet, PetRecord } from '../lib/types'
+import { shareLabel, useShareChoices } from '../pocket-ui/ShareSelect'
 import { DoneModal } from './Forms'
 import { Icon } from './icons'
+
+const firstName = (n: string) => (n || '').split(/[\s@]/)[0]
+
+/** "From Ana" on a pet someone shared with me, "Shared with Us two" on mine. */
+export function useShareText(p?: Pick<Pet, 'share' | 'mine' | 'owner_name'>): string {
+  const choices = useShareChoices()
+  if (!p) return ''
+  if (!p.mine) return `From ${firstName(p.owner_name)}`
+  return p.share ? `Shared with ${shareLabel(p.share, choices)}` : ''
+}
+
+/** Who wrote an entry, on a pet more than one person looks after. */
+export const byText = (r: { by_name: string }) => firstName(r.by_name)
 
 export function StatusPill({ care }: { care: Pick<Care, 'status' | 'days_left' | 'due_on'> }) {
   const icon = care.status === 'overdue' ? 'alert' : care.status === 'due' ? 'clock' : care.status === 'paused' ? 'pause' : care.status === 'done' ? 'check' : 'calendar'
@@ -29,8 +43,8 @@ export function CareRow({ care, showPet = true, onChanged }: { care: Care; showP
   )
 }
 
-export function RecordRow({ r, showPet = true }: { r: PetRecord; showPet?: boolean }) {
-  const sub = [fmtDate(r.date), RECORD_KIND_NAME[r.kind] || r.kind, showPet && r.pet_name, r.pro_name].filter(Boolean).join(' · ')
+export function RecordRow({ r, showPet = true, showBy = false }: { r: PetRecord; showPet?: boolean; showBy?: boolean }) {
+  const sub = [fmtDate(r.date), RECORD_KIND_NAME[r.kind] || r.kind, showPet && r.pet_name, r.pro_name, showBy && byText(r)].filter(Boolean).join(' · ')
   return (
     <Link to={`/log/${r.id}`} className="list-row">
       <span className={`list-ico rk-${r.kind}`}><Icon name={RECORD_KIND_ICON[r.kind] || 'note'} size={16} /></span>
@@ -48,7 +62,8 @@ export function PetBadge({ pet, size = 32 }: { pet: Pick<Pet, 'species' | 'name'
 
 export function PetRow({ p }: { p: Pet }) {
   const gone = !!p.passed_on || p.archived
-  const sub = [p.breed || undefined, ageText(p, true), p.weight && `${p.weight.kg.toLocaleString(undefined, { maximumFractionDigits: 2 })} kg`].filter(Boolean).join(' · ')
+  const shared = useShareText(p)
+  const sub = [p.breed || undefined, ageText(p, true), p.weight && `${p.weight.kg.toLocaleString(undefined, { maximumFractionDigits: 2 })} kg`, shared].filter(Boolean).join(' · ')
   return (
     <Link to={`/pets/${p.id}`} className={`list-row ${gone ? 'is-archived' : ''}`}>
       <PetBadge pet={p} />

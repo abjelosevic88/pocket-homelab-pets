@@ -42,6 +42,7 @@
 - **Vets & sitters**: the vet, the emergency clinic, groomer, sitter, walker, boarding — call, email or map in one tap, with their visits and what they cost.
 - **One message a day** when care becomes due, a vaccine or the insurance runs out, a birthday comes or a trip needs a sitter (Apprise, ntfy or a JSON webhook).
 - **Everyone their own**: each person has their own pets, settings and connections; admins see no one else's.
+- **Share a pet** with your partner, a space or everyone at home (Pocket Core spaces, "Shared with" in the pet's form). They see the pet with its care, log and weights, mark care done, log and weigh — each entry shows who wrote it — and get the care in their own daily message. Changing the pet, its care plan, its papers and who it is shared with stays with you; exports and calendar events stay per person.
 - **Export and import** as JSON (idempotent), the health log as CSV, a whole-database backup for admins.
 
 ## Run it
@@ -71,6 +72,8 @@ Set `CORE_URL` and `CORE_REGISTRATION_KEY` and Pets joins the box: people sign i
 Other apps can read your pets (`pets:read`: Pocket AI's “when is Luna's next vaccine?”, Pocket Day's journal, Pocket Renewals' list of what runs out) or log for you (`pets:write`: a vet bill booked elsewhere, a smart scale's weight). Events on the bus: `pets.care_done`, `pets.care_due`, `pets.record_added`, `pets.record_saved`, `pets.weight_added`, `pets.pet_saved`, `pets.ending`. Without Core every connection can be made directly with a URL and a token; the Core-only choices stay visible, greyed out.
 
 Pocket Search and Pocket Hub find Pets on their own, with nothing to set up in either: your pets, their care, the health log and your vets and sitters turn up in Search (`!pets rabies`), Hub shows a "Pet care" widget with what is overdue or due soon, and a quick line typed in Hub lands in the health log ("Mia: threw up after dinner"; with one pet the name is not needed). The pets' day is offered the same way (Pocket Day keeps its own, fuller reading through `pets:read` for now). The routes are in [docs/api.md](docs/api.md#pocket-search-pocket-day-and-pocket-hub).
+
+A pet has a Pocket address (`pocket://pets/pet/<id>`, opened at `/pets/<id>`): a note or a task that links to it shows under "Linked from" on the pet, and the links in a pet's notes count the other way.
 
 ## Develop
 

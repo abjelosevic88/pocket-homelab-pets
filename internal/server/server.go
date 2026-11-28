@@ -216,6 +216,8 @@ func (s *Server) registerWithCore(ctx context.Context) error {
 		Uses:      append(linkUses(), core.InferenceUse()),
 
 		Capabilities: capabilities,
+		// pocket://pets/pet/<id>: a note or task that links to a pet shows under "Linked from" on it
+		Entities: []core.Entity{{Kind: "pet", Name: "Pet", Path: "/pets/{id}"}},
 	}
 	if s.cfg.BaseURL != "" {
 		m.OIDC = &core.OIDCRequest{RedirectURIs: []string{s.oidcCallbackURL()}}

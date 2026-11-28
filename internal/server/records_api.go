@@ -98,7 +98,8 @@ func (s *Server) handleListRecords(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	recs, total, err := s.store.ListRecords(r.Context(), actorID(r.Context()), store.RecordFilter{PetID: int64(queryInt(r, "pet_id")),
-		ProID: int64(queryInt(r, "pro_id")), Kind: q.Get("kind"), From: from, To: to, Q: strings.TrimSpace(q.Get("q")), Limit: limit, Offset: queryInt(r, "offset")})
+		ProID: int64(queryInt(r, "pro_id")), Kind: q.Get("kind"), From: from, To: to, Q: strings.TrimSpace(q.Get("q")), Limit: limit, Offset: queryInt(r, "offset"),
+		Shares: s.myShares(r.Context())})
 	if err != nil {
 		s.fail(w, err, "log")
 		return
@@ -109,14 +110,14 @@ func (s *Server) handleListRecords(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGetRecord(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := actorID(ctx)
-	rec, err := s.store.GetRecord(ctx, uid, idParam(r, "id"))
+	rec, a, err := s.accessRecord(ctx, idParam(r, "id"), false)
 	if err != nil {
 		s.fail(w, err, "log entry")
 		return
 	}
-	atts, _ := s.store.ListAttachments(ctx, uid, "record", rec.ID)
+	atts, _ := s.store.ListAttachments(ctx, a.owner, "record", rec.ID)
 	out := map[string]any{"record": rec, "attachments": s.attachmentViews(ctx, uid, atts), "money_url": ""}
-	if rec.MoneyTxID != nil {
+	if rec.MoneyTxID != nil && rec.MoneyUserID != nil && *rec.MoneyUserID == uid { // only the payer's own Money
 		out["money_url"] = s.siblingLink(ctx, uid, appMoney, "/transactions/"+itoa(*rec.MoneyTxID))
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -132,6 +133,7 @@ func (s *Server) handleCreateRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rec := store.Record{Date: store.Today(), Kind: "vet_visit", Source: firstNonEmpty(linkApp(ctx), "web")}
+	shares := s.myShares(ctx)
 	if in.ExternalID != nil {
 		rec.ExternalID = strings.TrimSpace(*in.ExternalID)
 		if rec.ExternalID != "" {
@@ -142,12 +144,12 @@ func (s *Server) handleCreateRecord(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if in.CareID != nil && in.PetID == nil {
-		if j, err := s.store.GetCare(ctx, uid, *in.CareID); err == nil {
+		if j, _, err := s.accessCare(ctx, *in.CareID); err == nil {
 			rec.PetID = j.PetID
 		}
 	}
 	if in.PetID == nil && rec.PetID == 0 {
-		if ps, _ := s.store.ListPets(ctx, uid); len(ps) == 1 {
+		if ps, _ := s.store.ListPetsFor(ctx, uid, shares); len(ps) == 1 {
 			rec.PetID = ps[0].ID
 		}
 	}
@@ -155,23 +157,32 @@ func (s *Server) handleCreateRecord(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, msg)
 		return
 	}
-	if rec.Currency == "" {
-		if p, err := s.store.GetPet(ctx, uid, rec.PetID); err == nil {
-			rec.Currency = p.Currency
-		}
+	a, err := s.accessPet(ctx, rec.PetID) // own pet, or one shared with the person
+	if err != nil {
+		s.fail(w, err, "pet")
+		return
 	}
-	if err := s.store.CreateRecord(ctx, uid, &rec); err != nil {
+	owner := a.owner
+	if rec.Currency == "" {
+		rec.Currency = a.pet.Currency
+	}
+	if !a.mine {
+		rec.ProID, rec.ByUserID = s.ownersPro(ctx, owner, rec.ProID), byMe(ctx, a)
+	}
+	if err := s.store.CreateRecord(ctx, owner, &rec); err != nil {
 		s.fail(w, err, "add to the log")
 		return
 	}
-	nr, _ := s.store.GetRecord(ctx, uid, rec.ID)
+	nr, _ := s.store.GetRecord(ctx, owner, rec.ID)
+	nr.Mine = a.mine
 	out := map[string]any{"record": nr}
 	if nr.Cost > 0 && linkApp(ctx) == "" && s.wantsMoney(ctx, uid, in.Money) {
 		out["money"] = s.bookRecord(ctx, uid, nr, in.AccountID, in.CategoryID)
-		nr, _ = s.store.GetRecord(ctx, uid, rec.ID)
+		nr, _ = s.store.GetRecord(ctx, owner, rec.ID)
+		nr.Mine = a.mine
 		out["record"] = nr
 	}
-	s.publish(ctx, uid, "pets.record_added", "record:"+itoa(rec.ID), recordPayload(nr))
+	s.publish(ctx, owner, "pets.record_added", "record:"+itoa(rec.ID), byPayload(ctx, a, recordPayload(nr)))
 	writeJSON(w, http.StatusCreated, out)
 }
 
@@ -184,7 +195,7 @@ func linkMayChange(ctx context.Context, source string) bool {
 func (s *Server) handleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := actorID(ctx)
-	rec, err := s.store.GetRecord(ctx, uid, idParam(r, "id"))
+	rec, a, err := s.accessRecord(ctx, idParam(r, "id"), true) // the owner, or whoever wrote it
 	if err != nil {
 		s.fail(w, err, "log entry")
 		return
@@ -199,24 +210,36 @@ func (s *Server) handleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
+	pet := rec.PetID
 	if msg := in.apply(rec, keys); msg != "" {
 		writeErr(w, http.StatusBadRequest, msg)
 		return
 	}
-	if err := s.store.UpdateRecord(ctx, uid, rec); err != nil {
+	if !a.mine {
+		if rec.PetID != pet { // the entry stays with the shared pet
+			s.fail(w, errOwnerOnly, "save log entry")
+			return
+		}
+		if keys["pro_id"] {
+			rec.ProID = s.ownersPro(ctx, a.owner, rec.ProID)
+		}
+	}
+	if err := s.store.UpdateRecord(ctx, a.owner, rec); err != nil {
 		s.fail(w, err, "save log entry")
 		return
 	}
-	nr, _ := s.store.GetRecord(ctx, uid, rec.ID)
+	nr, _ := s.store.GetRecord(ctx, a.owner, rec.ID)
+	nr.Mine = a.mine
 	out := map[string]any{"record": nr}
-	s.publish(ctx, uid, "pets.record_saved", "record:"+itoa(nr.ID), recordPayload(nr))
+	s.publish(ctx, a.owner, "pets.record_saved", "record:"+itoa(nr.ID), byPayload(ctx, a, recordPayload(nr)))
 	switch {
 	case nr.MoneyTxID != nil:
 		out["money"] = s.syncRecordMoney(ctx, uid, nr)
 	case in.Money != nil && *in.Money && nr.Cost > 0:
 		out["money"] = s.bookRecord(ctx, uid, nr, in.AccountID, in.CategoryID)
 	}
-	nr, _ = s.store.GetRecord(ctx, uid, rec.ID)
+	nr, _ = s.store.GetRecord(ctx, a.owner, rec.ID)
+	nr.Mine = a.mine
 	out["record"] = nr
 	writeJSON(w, http.StatusOK, out)
 }
@@ -224,7 +247,7 @@ func (s *Server) handleUpdateRecord(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeleteRecord(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := actorID(ctx)
-	rec, err := s.store.GetRecord(ctx, uid, idParam(r, "id"))
+	rec, a, err := s.accessRecord(ctx, idParam(r, "id"), true)
 	if err != nil {
 		s.fail(w, err, "log entry")
 		return
@@ -239,7 +262,7 @@ func (s *Server) handleDeleteRecord(w http.ResponseWriter, r *http.Request) {
 			moneyNote = res.Error
 		}
 	}
-	if err := s.store.DeleteRecord(ctx, uid, rec.ID); err != nil {
+	if err := s.store.DeleteRecord(ctx, a.owner, rec.ID); err != nil {
 		s.fail(w, err, "delete log entry")
 		return
 	}
@@ -254,7 +277,7 @@ func (s *Server) handleDeleteRecord(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleRecordMoney(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := actorID(ctx)
-	rec, err := s.store.GetRecord(ctx, uid, idParam(r, "id"))
+	rec, _, err := s.accessRecord(ctx, idParam(r, "id"), true)
 	if err != nil {
 		s.fail(w, err, "log entry")
 		return
@@ -290,14 +313,15 @@ func (s *Server) handleSpending(w http.ResponseWriter, r *http.Request) {
 	today := store.Today()
 	t, _ := store.ParseDate(today)
 	from := time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC).AddDate(0, -(months - 1), 0).Format("2006-01-02")
-	byMonth, err := s.store.Spending(ctx, uid, pet, "month", from, today)
+	shares := s.myShares(ctx)
+	byMonth, err := s.store.Spending(ctx, uid, shares, pet, "month", from, today)
 	if err != nil {
 		s.fail(w, err, "spending")
 		return
 	}
-	byKind, _ := s.store.Spending(ctx, uid, pet, "kind", from, today)
-	byPet, _ := s.store.Spending(ctx, uid, pet, "pet", from, today)
-	byYear, _ := s.store.Spending(ctx, uid, pet, "year", "0000-01-01", today)
+	byKind, _ := s.store.Spending(ctx, uid, shares, pet, "kind", from, today)
+	byPet, _ := s.store.Spending(ctx, uid, shares, pet, "pet", from, today)
+	byYear, _ := s.store.Spending(ctx, uid, shares, pet, "year", "0000-01-01", today)
 	sort.Slice(byPet, func(i, j int) bool { return byPet[i].Total > byPet[j].Total })
 	monthsList := []string{}
 	for m := from[:7]; m <= today[:7]; {
@@ -388,7 +412,7 @@ func (s *Server) moneyTx(ctx context.Context, uid int64, rec *store.Record) pock
 		desc = rec.PetName + ": " + desc
 	}
 	tags := []string{"pets"}
-	if p, err := s.store.GetPet(ctx, uid, rec.PetID); err == nil && p.MoneyTag != "" {
+	if p, err := s.store.GetPet(ctx, rec.UserID, rec.PetID); err == nil && p.MoneyTag != "" {
 		tags = append(tags, p.MoneyTag)
 	}
 	return pocket.Tx{Date: rec.Date, Amount: rec.Cost, Currency: rec.Currency, Description: desc, Payee: rec.ProName, Tags: tags,
@@ -425,7 +449,7 @@ func (s *Server) bookRecord(ctx context.Context, uid int64, rec *store.Record, a
 	if err != nil {
 		return moneyResult{Error: "Pocket Money: " + err.Error(), Via: conn.via}
 	}
-	_ = s.store.SetRecordMoney(ctx, uid, rec.ID, &id)
+	_ = s.store.SetRecordMoney(ctx, rec.UserID, rec.ID, &id, uid)
 	return moneyResult{OK: true, TxID: id, Account: acct.Name, Via: conn.via, URL: strings.TrimRight(conn.public, "/") + "/transactions/" + itoa(id)}
 }
 
@@ -433,6 +457,9 @@ func (s *Server) bookRecord(ctx context.Context, uid int64, rec *store.Record, a
 // of 0 removes the transaction.
 func (s *Server) syncRecordMoney(ctx context.Context, uid int64, rec *store.Record) moneyResult {
 	if rec.MoneyTxID == nil {
+		return moneyResult{Skipped: true}
+	}
+	if !paidBy(rec, uid) { // booked in someone else's Pocket Money: theirs to change
 		return moneyResult{Skipped: true}
 	}
 	if rec.Cost == 0 {
@@ -449,7 +476,7 @@ func (s *Server) syncRecordMoney(ctx context.Context, uid int64, rec *store.Reco
 	err = conn.client.UpdateTx(cctx, *rec.MoneyTxID, s.moneyTx(cctx, uid, rec))
 	if errors.Is(err, pocket.ErrNotFound) {
 		// deleted in Money meanwhile: forget it
-		_ = s.store.SetRecordMoney(ctx, uid, rec.ID, nil)
+		_ = s.store.SetRecordMoney(ctx, rec.UserID, rec.ID, nil, uid)
 		return moneyResult{OK: true, Skipped: true}
 	}
 	if err != nil {
@@ -463,6 +490,9 @@ func (s *Server) unbookRecord(ctx context.Context, uid int64, rec *store.Record)
 	if rec.MoneyTxID == nil {
 		return moneyResult{OK: true, Skipped: true}
 	}
+	if !paidBy(rec, uid) {
+		return moneyResult{Error: "the cost stays in the Pocket Money of whoever booked it"}
+	}
 	s.moneyMu.Lock()
 	defer s.moneyMu.Unlock()
 	cctx, cancel := context.WithTimeout(ctx, 25*time.Second)
@@ -474,6 +504,15 @@ func (s *Server) unbookRecord(ctx context.Context, uid int64, rec *store.Record)
 	if err := conn.client.DeleteTx(cctx, *rec.MoneyTxID); err != nil {
 		return moneyResult{Error: "Pocket Money: " + err.Error(), Via: conn.via}
 	}
-	_ = s.store.SetRecordMoney(ctx, uid, rec.ID, nil)
+	_ = s.store.SetRecordMoney(ctx, rec.UserID, rec.ID, nil, uid)
 	return moneyResult{OK: true, Via: conn.via}
+}
+
+// paidBy reports whether a booked cost sits in this person's Pocket Money
+// (bookings made before sharing existed have no payer: the owner's).
+func paidBy(rec *store.Record, uid int64) bool {
+	if rec.MoneyUserID == nil {
+		return rec.UserID == uid
+	}
+	return *rec.MoneyUserID == uid
 }

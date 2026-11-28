@@ -255,7 +255,7 @@ func (s *Server) handleTrips(w http.ResponseWriter, r *http.Request) {
 	if days <= 0 || days > 366 {
 		days = 90
 	}
-	away, why := s.tripsAway(ctx, actorID(ctx), days)
+	away, why := s.tripsAway(ctx, actorID(ctx), s.myShares(ctx), days)
 	writeJSON(w, http.StatusOK, map[string]any{"trips": away, "error": why})
 }
 

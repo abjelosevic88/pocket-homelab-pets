@@ -206,7 +206,7 @@ func (s *Server) pocketSearch(r *http.Request, q string, limit int) ([]core.Sear
 func (s *Server) pocketDay(r *http.Request, date string, _ *time.Location) (*core.Day, error) {
 	ctx := r.Context()
 	uid := actorID(ctx)
-	d, err := s.dayOf(ctx, uid, date)
+	d, err := s.dayOf(ctx, uid, s.myShares(ctx), date)
 	if err != nil {
 		return nil, err
 	}
@@ -276,14 +276,15 @@ func (s *Server) pocketDay(r *http.Request, date string, _ *time.Location) (*cor
 func (s *Server) pocketWidget(r *http.Request) (*core.WidgetData, error) {
 	ctx := r.Context()
 	uid := actorID(ctx)
-	pets, err := s.store.ListPets(ctx, uid)
+	shares := s.myShares(ctx)
+	pets, err := s.store.ListPetsFor(ctx, uid, shares)
 	if err != nil {
 		return nil, err
 	}
 	if len(pets) == 0 {
 		return nil, nil
 	}
-	care, err := s.store.ListCare(ctx, uid, store.CareFilter{Until: store.AddDays(store.Today(), 60)})
+	care, err := s.store.ListCare(ctx, uid, store.CareFilter{Until: store.AddDays(store.Today(), 60), Shares: shares})
 	if err != nil {
 		return nil, err
 	}
@@ -379,7 +380,7 @@ func (s *Server) pocketCapture(r *http.Request, in core.CaptureInput) (*core.Cap
 		line, notes, _ = strings.Cut(in.Text, "\n")
 	}
 	line, notes = strings.Join(strings.Fields(line), " "), strings.TrimSpace(notes)
-	pets, err := s.store.ListPets(ctx, uid)
+	pets, err := s.store.ListPetsFor(ctx, uid, s.myShares(ctx)) // shared pets may be logged too
 	if err != nil {
 		return nil, err
 	}
@@ -398,7 +399,11 @@ func (s *Server) pocketCapture(r *http.Request, in core.CaptureInput) (*core.Cap
 		title, notes = strings.TrimSpace(cut)+"…", strings.TrimSpace(title+"\n"+notes)
 	}
 	rec.PetID, rec.Title, rec.Notes, rec.Currency = pet.ID, title, notes, pet.Currency
-	if err := s.store.CreateRecord(ctx, uid, &rec); err != nil {
+	owner := pet.UserID // kept under the pet's owner, with who wrote it
+	if !pet.Mine {
+		rec.ByUserID = &uid
+	}
+	if err := s.store.CreateRecord(ctx, owner, &rec); err != nil {
 		if errors.Is(err, store.ErrConflict) { // the same request, at the same moment
 			if old, err := s.store.RecordByExternalID(ctx, uid, rec.ExternalID); err == nil {
 				return captured(old), nil
@@ -406,10 +411,10 @@ func (s *Server) pocketCapture(r *http.Request, in core.CaptureInput) (*core.Cap
 		}
 		return nil, err
 	}
-	nr, err := s.store.GetRecord(ctx, uid, rec.ID)
+	nr, err := s.store.GetRecord(ctx, owner, rec.ID)
 	if err != nil {
 		return nil, err
 	}
-	s.publish(ctx, uid, "pets.record_added", "record:"+itoa(rec.ID), recordPayload(nr))
+	s.publish(ctx, owner, "pets.record_added", "record:"+itoa(rec.ID), byPayload(ctx, &petAccess{pet: pet, owner: owner, mine: pet.Mine}, recordPayload(nr)))
 	return captured(nr), nil
 }

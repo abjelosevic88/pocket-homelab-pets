@@ -80,7 +80,7 @@ func (in careInput) apply(j *store.Care, keys map[string]bool) string {
 
 func (s *Server) handleListCare(w http.ResponseWriter, r *http.Request) {
 	js, err := s.store.ListCare(r.Context(), actorID(r.Context()), store.CareFilter{PetID: int64(queryInt(r, "pet_id")), Kind: r.URL.Query().Get("kind"),
-		Q: strings.TrimSpace(r.URL.Query().Get("q")), All: queryBool(r, "all")})
+		Q: strings.TrimSpace(r.URL.Query().Get("q")), All: queryBool(r, "all"), Shares: s.myShares(r.Context())})
 	if err != nil {
 		s.fail(w, err, "care")
 		return
@@ -97,7 +97,7 @@ func (s *Server) handleDue(w http.ResponseWriter, r *http.Request) {
 		days = 30
 	}
 	today := store.Today()
-	js, err := s.store.ListCare(ctx, actorID(ctx), store.CareFilter{PetID: int64(queryInt(r, "pet_id")), Until: store.AddDays(today, days)})
+	js, err := s.store.ListCare(ctx, actorID(ctx), store.CareFilter{PetID: int64(queryInt(r, "pet_id")), Until: store.AddDays(today, days), Shares: s.myShares(ctx)})
 	if err != nil {
 		s.fail(w, err, "care")
 		return
@@ -118,17 +118,20 @@ func (s *Server) handleDue(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGetCare(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := actorID(ctx)
-	j, err := s.store.GetCare(ctx, uid, idParam(r, "id"))
+	j, a, err := s.accessCare(ctx, idParam(r, "id"))
 	if err != nil {
 		s.fail(w, err, "care")
 		return
 	}
-	recs, _, _ := s.store.ListRecords(ctx, uid, store.RecordFilter{CareID: j.ID, Limit: 50})
+	recs, _, _ := s.store.ListRecords(ctx, a.owner, store.RecordFilter{CareID: j.ID, Limit: 50})
+	for i := range recs {
+		recs[i].Mine = a.mine
+	}
 	out := map[string]any{"care": j, "records": recs, "task_url": "", "calendar_url": ""}
-	if j.TaskID != nil {
+	if j.TaskID != nil && a.mine { // the owner's task and calendar, not the viewer's
 		out["task_url"] = s.siblingLink(ctx, uid, appTasks, "/tasks/"+itoa(*j.TaskID))
 	}
-	if j.CalEventID != nil {
+	if j.CalEventID != nil && a.mine {
 		out["calendar_url"] = s.siblingLink(ctx, uid, appCalendar, "/?date="+j.DueOn)
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -149,6 +152,9 @@ func (s *Server) newCare(ctx context.Context, uid int64, in careInput, keys map[
 	}
 	if msg := in.apply(&j, keys); msg != "" {
 		return nil, msg, nil
+	}
+	if _, err := s.ownPet(ctx, j.PetID); err != nil { // the care plan is the owner's
+		return nil, "", err
 	}
 	if err := s.store.CreateCare(ctx, uid, &j); err != nil {
 		return nil, "", err
@@ -226,7 +232,7 @@ func (s *Server) handleCreateCareBulk(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpdateCare(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := actorID(ctx)
-	j, err := s.store.GetCare(ctx, uid, idParam(r, "id"))
+	j, err := s.ownCare(ctx, idParam(r, "id"))
 	if err != nil {
 		s.fail(w, err, "care")
 		return
@@ -254,7 +260,7 @@ func (s *Server) handleUpdateCare(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeleteCare(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := actorID(ctx)
-	j, err := s.store.GetCare(ctx, uid, idParam(r, "id"))
+	j, err := s.ownCare(ctx, idParam(r, "id"))
 	if err != nil {
 		s.fail(w, err, "care")
 		return
@@ -289,11 +295,12 @@ type doneInput struct {
 func (s *Server) handleCareDone(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := actorID(ctx)
-	j, err := s.store.GetCare(ctx, uid, idParam(r, "id"))
+	j, a, err := s.accessCare(ctx, idParam(r, "id")) // the owner and anyone the pet is shared with
 	if err != nil {
 		s.fail(w, err, "care")
 		return
 	}
+	owner := a.owner
 	var in doneInput
 	if err := decode(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
@@ -321,32 +328,34 @@ func (s *Server) handleCareDone(w http.ResponseWriter, r *http.Request) {
 		if pro == nil {
 			pro = j.ProID
 		}
+		pro = s.ownersPro(ctx, owner, pro)
 		valid := in.ValidUntil
 		if valid == "" && kind == "vaccine" && j.Recurring() {
 			valid = store.AddInterval(in.Date, j.EveryN, j.EveryUnit)
 		}
 		rec = &store.Record{PetID: j.PetID, CareID: &j.ID, ProID: pro, Date: in.Date, Kind: kind, ValidUntil: valid,
 			Title: firstNonEmpty(strings.TrimSpace(in.Title), j.Title), Notes: strings.TrimSpace(in.Notes), Cost: in.Cost, Currency: j.Currency,
-			Source: firstNonEmpty(linkApp(ctx), "web"), ExternalID: strings.TrimSpace(in.ExternalID)}
+			Source: firstNonEmpty(linkApp(ctx), "web"), ExternalID: strings.TrimSpace(in.ExternalID), ByUserID: byMe(ctx, a)}
 	}
-	if err := s.store.CompleteCare(ctx, uid, j, in.Date, rec); err != nil {
+	if err := s.store.CompleteCare(ctx, owner, j, in.Date, rec); err != nil {
 		s.fail(w, err, "mark done")
 		return
 	}
 	out := map[string]any{"care": j}
 	if rec != nil {
-		nr, _ := s.store.GetRecord(ctx, uid, rec.ID)
+		nr, _ := s.store.GetRecord(ctx, owner, rec.ID)
 		out["record"] = nr
-		if rec.Cost > 0 && s.wantsMoney(ctx, uid, in.Money) {
+		if rec.Cost > 0 && s.wantsMoney(ctx, uid, in.Money) { // booked in the Money of whoever paid
 			out["money"] = s.bookRecord(ctx, uid, nr, in.AccountID, in.CategoryID)
 		}
-		s.publish(ctx, uid, "pets.record_added", "record:"+itoa(rec.ID), recordPayload(nr))
+		s.publish(ctx, owner, "pets.record_added", "record:"+itoa(rec.ID), byPayload(ctx, a, recordPayload(nr)))
 	}
-	nj, _ := s.store.GetCare(ctx, uid, j.ID)
+	nj, _ := s.store.GetCare(ctx, owner, j.ID)
+	nj.Mine = a.mine
 	out["care"] = nj
-	s.publish(ctx, uid, "pets.care_done", "care:"+itoa(j.ID), map[string]any{"care_id": j.ID, "kind": j.Kind, "title": j.Title, "pet": j.PetName,
-		"date": in.Date, "next_due": nj.DueOn, "recurring": j.Recurring(), "cost": in.Cost, "currency": j.Currency})
-	s.syncCalendarSoon(uid)
+	s.publish(ctx, owner, "pets.care_done", "care:"+itoa(j.ID), byPayload(ctx, a, map[string]any{"care_id": j.ID, "kind": j.Kind, "title": j.Title, "pet": j.PetName,
+		"date": in.Date, "next_due": nj.DueOn, "recurring": j.Recurring(), "cost": in.Cost, "currency": j.Currency}))
+	s.syncCalendarSoon(owner)
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -354,7 +363,7 @@ func (s *Server) handleCareDone(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCareSkip(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := actorID(ctx)
-	j, err := s.store.GetCare(ctx, uid, idParam(r, "id"))
+	j, err := s.ownCare(ctx, idParam(r, "id"))
 	if err != nil {
 		s.fail(w, err, "care")
 		return
@@ -381,7 +390,7 @@ func (s *Server) handleCareSkip(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCareSnooze(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := actorID(ctx)
-	j, err := s.store.GetCare(ctx, uid, idParam(r, "id"))
+	j, err := s.ownCare(ctx, idParam(r, "id"))
 	if err != nil {
 		s.fail(w, err, "care")
 		return
@@ -412,7 +421,7 @@ func (s *Server) handleCareSnooze(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCareTask(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := actorID(ctx)
-	j, err := s.store.GetCare(ctx, uid, idParam(r, "id"))
+	j, err := s.ownCare(ctx, idParam(r, "id"))
 	if err != nil {
 		s.fail(w, err, "care")
 		return

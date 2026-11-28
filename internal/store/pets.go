@@ -57,16 +57,16 @@ func affected(res sql.Result, err error) error {
 
 const petCols = `p.id, p.user_id, p.name, p.species, p.breed, p.sex, p.neutered, p.born_on, p.color, p.microchip, p.passport_no, p.food, p.allergies,
 	p.conditions, p.insurer, p.policy_no, p.insured_until, p.vet_id, p.currency, p.money_tag, p.notes, p.passed_on, p.archived, p.sort, p.created_at, p.updated_at,
-	COALESCE(v.name, ''), COALESCE(v.phone, '')`
+	p.share, COALESCE(NULLIF(u.name, ''), u.email, ''), COALESCE(v.name, ''), COALESCE(v.phone, '')`
 
-const petFrom = ` FROM pets p LEFT JOIN pros v ON v.id = p.vet_id`
+const petFrom = ` FROM pets p LEFT JOIN pros v ON v.id = p.vet_id LEFT JOIN users u ON u.id = p.user_id`
 
 func scanPet(row interface{ Scan(...any) error }) (*Pet, error) {
 	var p Pet
 	var vet sql.NullInt64
 	if err := row.Scan(&p.ID, &p.UserID, &p.Name, &p.Species, &p.Breed, &p.Sex, &p.Neutered, &p.BornOn, &p.Color, &p.Microchip, &p.PassportNo, &p.Food, &p.Allergies,
 		&p.Conditions, &p.Insurer, &p.PolicyNo, &p.InsuredUntil, &vet, &p.Currency, &p.MoneyTag, &p.Notes, &p.PassedOn, &p.Archived, &p.Sort, &p.CreatedAt, &p.UpdatedAt,
-		&p.VetName, &p.VetPhone); err != nil {
+		&p.Share, &p.OwnerName, &p.VetName, &p.VetPhone); err != nil {
 		return nil, err
 	}
 	p.VetID = scanID(vet)
@@ -108,7 +108,10 @@ func NextBirthday(born, today string) string {
 	return ""
 }
 
-func (s *Store) petFigures(ctx context.Context, uid int64, p *Pet) {
+// petFigures fills what is counted for a pet. Everything under a pet is
+// kept under its owner, so the owner's id is used, whoever asks.
+func (s *Store) petFigures(ctx context.Context, p *Pet) {
+	uid := p.UserID
 	today := Today()
 	var next sql.NullString
 	_ = s.DB.QueryRowContext(ctx, `SELECT COUNT(1),
@@ -134,9 +137,17 @@ func (s *Store) petFigures(ctx context.Context, uid int64, p *Pet) {
 	}
 }
 
-// ListPets lists a person's pets with their figures (archived last).
+// ListPets lists a person's own pets with their figures (archived last).
 func (s *Store) ListPets(ctx context.Context, uid int64) ([]Pet, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+petCols+petFrom+` WHERE p.user_id = ? ORDER BY p.archived, p.passed_on <> '', p.sort, p.id`, uid)
+	return s.ListPetsFor(ctx, uid, nil)
+}
+
+// ListPetsFor lists the person's pets and the pets others shared into one of
+// the spaces in shares (the person's own first among equals).
+func (s *Store) ListPetsFor(ctx context.Context, uid int64, shares []string) ([]Pet, error) {
+	where, args := visible("p", "p", uid, shares)
+	args = append(args, uid)
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+petCols+petFrom+` WHERE `+where+` ORDER BY p.archived, p.passed_on <> '', p.user_id <> ?, p.sort, p.id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -154,18 +165,31 @@ func (s *Store) ListPets(ctx context.Context, uid int64) ([]Pet, error) {
 		return nil, err
 	}
 	for i := range out {
-		s.petFigures(ctx, uid, &out[i])
+		out[i].Mine = out[i].UserID == uid
+		s.petFigures(ctx, &out[i])
 	}
 	return out, nil
 }
 
-// GetPet reads one of the person's pets.
+// GetPet reads one of the person's own pets.
 func (s *Store) GetPet(ctx context.Context, uid, id int64) (*Pet, error) {
 	p, err := scanPet(s.DB.QueryRowContext(ctx, `SELECT `+petCols+petFrom+` WHERE p.id = ? AND p.user_id = ?`, id, uid))
 	if err != nil {
 		return nil, notFound(err)
 	}
-	s.petFigures(ctx, uid, p)
+	p.Mine = true
+	s.petFigures(ctx, p)
+	return p, nil
+}
+
+// GetPetAny reads a pet whoever owns it, for the sharing check (the server
+// decides who may see it; Mine is left false).
+func (s *Store) GetPetAny(ctx context.Context, id int64) (*Pet, error) {
+	p, err := scanPet(s.DB.QueryRowContext(ctx, `SELECT `+petCols+petFrom+` WHERE p.id = ?`, id))
+	if err != nil {
+		return nil, notFound(err)
+	}
+	s.petFigures(ctx, p)
 	return p, nil
 }
 
@@ -178,10 +202,10 @@ func (s *Store) CreatePet(ctx context.Context, uid int64, p *Pet) error {
 		p.Currency = "EUR"
 	}
 	res, err := s.DB.ExecContext(ctx, `INSERT INTO pets (user_id, name, species, breed, sex, neutered, born_on, color, microchip, passport_no, food, allergies,
-		conditions, insurer, policy_no, insured_until, vet_id, currency, money_tag, notes, passed_on, archived, sort)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		conditions, insurer, policy_no, insured_until, vet_id, currency, money_tag, notes, passed_on, archived, sort, share)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		uid, p.Name, p.Species, p.Breed, p.Sex, boolInt(p.Neutered), p.BornOn, p.Color, p.Microchip, p.PassportNo, p.Food, p.Allergies,
-		p.Conditions, p.Insurer, p.PolicyNo, p.InsuredUntil, nullID(p.VetID), p.Currency, p.MoneyTag, p.Notes, p.PassedOn, boolInt(p.Archived), p.Sort)
+		p.Conditions, p.Insurer, p.PolicyNo, p.InsuredUntil, nullID(p.VetID), p.Currency, p.MoneyTag, p.Notes, p.PassedOn, boolInt(p.Archived), p.Sort, p.Share)
 	if err != nil {
 		return err
 	}
@@ -197,9 +221,9 @@ func (s *Store) UpdatePet(ctx context.Context, uid int64, p *Pet) error {
 	}
 	res, err := s.DB.ExecContext(ctx, `UPDATE pets SET name = ?, species = ?, breed = ?, sex = ?, neutered = ?, born_on = ?, color = ?, microchip = ?, passport_no = ?,
 		food = ?, allergies = ?, conditions = ?, insurer = ?, policy_no = ?, insured_until = ?, vet_id = ?, currency = ?, money_tag = ?, notes = ?, passed_on = ?,
-		archived = ?, sort = ?, updated_at = ? WHERE id = ? AND user_id = ?`,
+		archived = ?, sort = ?, share = ?, updated_at = ? WHERE id = ? AND user_id = ?`,
 		p.Name, p.Species, p.Breed, p.Sex, boolInt(p.Neutered), p.BornOn, p.Color, p.Microchip, p.PassportNo, p.Food, p.Allergies, p.Conditions, p.Insurer,
-		p.PolicyNo, p.InsuredUntil, nullID(p.VetID), p.Currency, p.MoneyTag, p.Notes, p.PassedOn, boolInt(p.Archived), p.Sort, Now(), p.ID, uid)
+		p.PolicyNo, p.InsuredUntil, nullID(p.VetID), p.Currency, p.MoneyTag, p.Notes, p.PassedOn, boolInt(p.Archived), p.Sort, p.Share, Now(), p.ID, uid)
 	if err := affected(res, err); err != nil {
 		return err
 	}

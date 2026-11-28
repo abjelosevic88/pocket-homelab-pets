@@ -467,6 +467,7 @@ func (s *Server) handleImportJSON(w http.ResponseWriter, r *http.Request) {
 		}
 		old := p.ID
 		p.VetID = mapID("pro", "pros", p.VetID)
+		p.Share = "" // spaces belong to the box the file came from: private here until shared again
 		if err := s.store.CreatePet(ctx, uid, &p); err == nil {
 			remember("pet", old, p.ID)
 			counts["pets"]++
@@ -502,6 +503,7 @@ func (s *Server) handleImportJSON(w http.ResponseWriter, r *http.Request) {
 		}
 		old := rc.ID
 		rc.PetID, rc.ProID, rc.CareID, rc.Source = *pid, mapID("pro", "pros", rc.ProID), mapID("care", "care", rc.CareID), "import"
+		rc.ByUserID = nil // people on another box mean nothing here
 		if rc.ExternalID == "" {
 			rc.ExternalID = fmt.Sprintf("import:%d", old)
 		}
@@ -520,6 +522,7 @@ func (s *Server) handleImportJSON(w http.ResponseWriter, r *http.Request) {
 		}
 		old := wt.ID
 		wt.PetID, wt.Source = *pid, "import"
+		wt.ByUserID = nil
 		if err := s.store.CreateWeight(ctx, uid, &wt); err == nil {
 			remember("weight", old, wt.ID)
 			counts["weights"]++

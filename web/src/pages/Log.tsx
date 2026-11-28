@@ -74,7 +74,7 @@ interface RecordData { record: PetRecord; attachments: Attachment[]; money_url: 
 export function RecordPage() {
   const { id } = useParams()
   const navigate = useNavigate()
-  const { settings } = useApp()
+  const { settings, user } = useApp()
   const { toast } = useToast()
   const { data, reload, error } = useAsync(() => api.get<RecordData>(`${V1}/records/${id}`), [id])
   useOnChange(reload)
@@ -89,6 +89,8 @@ export function RecordPage() {
     try { const m = await api.post<MoneyResult>(`${V1}/records/${r.id}/money`); if (m.ok) toast(`Booked in Pocket Money${m.account ? ` on ${m.account}` : ''}`); else toast(m.error || 'Pocket Money did not answer', 'err'); reload() } catch (e) { toast(errMsg(e), 'err') } finally { setBooking(false) }
   }
   const moneyOn = settings && settings.money_mode !== 'off'
+  // the pet's owner may change any entry; someone it is shared with, what they wrote
+  const canEdit = r.mine || (!!user && r.by_user_id === user.id)
   return (
     <div className="stack loose">
       <div className="detail-head">
@@ -96,20 +98,21 @@ export function RecordPage() {
         <div className="grow"><h1 className="pet-title">{r.title}</h1><p className="muted">{fmtDate(r.date)} · {RECORD_KIND_NAME[r.kind] || r.kind} · <Link to={`/pets/${r.pet_id}`}>{r.pet_name}</Link></p></div>
         {r.cost > 0 && <span className="big-num tnum">{money(r.cost, r.currency)}</span>}
       </div>
-      <div className="row wrap toolbar">
-        <button type="button" className="btn" onClick={() => setModal('edit')}><Icon name="edit" size={15} />Edit</button>
-        <button type="button" className="btn" onClick={() => setModal('attach')}><Icon name="file" size={15} />Keep a paper</button>
+      {(canEdit || r.mine) && <div className="row wrap toolbar">
+        {canEdit && <button type="button" className="btn" onClick={() => setModal('edit')}><Icon name="edit" size={15} />Edit</button>}
+        {r.mine && <button type="button" className="btn" onClick={() => setModal('attach')}><Icon name="file" size={15} />Keep a paper</button>}
         <span className="grow" />
-        <button type="button" className="btn ghost danger-text" onClick={() => setModal('delete')}><Icon name="trash" size={15} />Delete</button>
-      </div>
+        {canEdit && <button type="button" className="btn ghost danger-text" onClick={() => setModal('delete')}><Icon name="trash" size={15} />Delete</button>}
+      </div>}
       <div className="pet-grid">
         <Card title="Details">
           <dl className="set-dl">
             {r.care_title && <div><dt>Care</dt><dd><Link to={`/care/${r.care_id}`}>{r.care_title}</Link></dd></div>}
             {r.pro_name && <div><dt>Who</dt><dd><Link to={`/pros/${r.pro_id}`}>{r.pro_name}</Link></dd></div>}
             {r.valid_until && <div><dt>Holds until</dt><dd className={r.valid_until < new Date().toISOString().slice(0, 10) ? 'muted' : ''}>{fmtDate(r.valid_until)}</dd></div>}
+            {(r.by_user_id || !r.mine) && <div><dt>Written by</dt><dd>{r.by_name}</dd></div>}
             <div><dt>Cost</dt><dd>{r.cost ? money(r.cost, r.currency) : 'Nothing'}</dd></div>
-            {moneyOn && r.cost > 0 && <div><dt>Pocket Money</dt><dd>{r.money_tx_id ? (data.money_url ? <a href={data.money_url} target="_blank" rel="noreferrer">Booked <Icon name="external" size={12} /></a> : 'Booked')
+            {moneyOn && r.cost > 0 && canEdit && (!r.money_tx_id || r.money_user_id === user?.id || (r.mine && !r.money_user_id)) && <div><dt>Pocket Money</dt><dd>{r.money_tx_id ? (data.money_url ? <a href={data.money_url} target="_blank" rel="noreferrer">Booked <Icon name="external" size={12} /></a> : 'Booked')
               : <button type="button" className="btn sm" onClick={book} disabled={booking || settings?.money_via === ''} title={settings?.money_via === '' ? settings?.money_detail : ''}><Icon name="wallet" size={14} />{booking ? 'Booking…' : 'Book it in Pocket Money'}</button>}</dd></div>}
             {r.source !== 'web' && r.source !== 'demo' && <div><dt>Added by</dt><dd>{r.source === 'api' ? 'The API' : r.source === 'import' ? 'An import' : `Pocket ${r.source[0].toUpperCase()}${r.source.slice(1)}`}</dd></div>}
           </dl>
@@ -121,7 +124,7 @@ export function RecordPage() {
               <div key={a.id} className="list-row">
                 <span className="list-ico"><Icon name={a.kind === 'document' ? 'file' : 'link'} size={16} /></span>
                 <span className="grow row-main">{a.open_url ? <a href={a.open_url} target="_blank" rel="noreferrer" className="row-title">{a.title}</a> : <span className="row-title">{a.title}</span>}</span>
-                <button type="button" className="btn ghost sm icon-only" aria-label={`Remove ${a.title}`} onClick={async () => { await api.del(`${V1}/attachments/${a.id}`).catch(() => {}); reload() }}><Icon name="x" size={14} /></button>
+                {r.mine && <button type="button" className="btn ghost sm icon-only" aria-label={`Remove ${a.title}`} onClick={async () => { await api.del(`${V1}/attachments/${a.id}`).catch(() => {}); reload() }}><Icon name="x" size={14} /></button>}
               </div>))}</div>}
         </Card>
       </div>

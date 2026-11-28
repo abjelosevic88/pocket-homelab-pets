@@ -52,11 +52,28 @@ func (s *Server) dailyCheck(ctx context.Context, uid int64, st store.Settings, n
 	today := store.Today()
 	var lines []string
 	worst := "info"
+	// pets shared with the person count in their message too; what is
+	// published on the bus and remembered on the care stays the owner's
+	var shares []string
+	if u, err := s.store.GetUser(ctx, uid); err == nil {
+		shares = s.sharesOf(ctx, u.Email)
+	}
 	{
-		care, _ := s.store.ActiveCare(ctx, uid)
+		care, _ := s.store.ListCare(ctx, uid, store.CareFilter{Shares: shares})
 		monday := now.Weekday() == time.Monday
 		for _, j := range care {
 			if j.Paused || levelRank[j.Status] == 0 {
+				continue
+			}
+			if !j.Mine {
+				// someone else's pet: once per person for each step (soon, due, overdue) of each due date
+				if !st.NotifyCare || !s.once(ctx, fmt.Sprintf("shared-care:%d:%d:%s:%s", uid, j.ID, j.DueOn, j.Status)) {
+					continue
+				}
+				lines = append(lines, careLine(j))
+				if j.Status == store.StatusOverdue {
+					worst = "warning"
+				}
 				continue
 			}
 			rose := levelRank[j.Status] > levelRank[j.NotifiedLevel]
@@ -72,24 +89,20 @@ func (s *Server) dailyCheck(ctx context.Context, uid int64, st store.Settings, n
 			if !st.NotifyCare {
 				continue
 			}
-			name := careTitle(j)
-			switch j.Status {
-			case store.StatusOverdue:
-				lines = append(lines, fmt.Sprintf("• %s — overdue by %d %s", name, -j.DaysLeft, dayWord(-j.DaysLeft)))
+			lines = append(lines, careLine(j))
+			if j.Status == store.StatusOverdue {
 				worst = "warning"
-			case store.StatusDue:
-				lines = append(lines, "• "+name+" — due today")
-			default:
-				lines = append(lines, fmt.Sprintf("• %s — due in %d %s", name, j.DaysLeft, dayWord(j.DaysLeft)))
 			}
 		}
 	}
-	pets, _ := s.store.ListPets(ctx, uid)
-	for _, e := range s.endings(ctx, uid, pets, 30) {
+	pets, _ := s.store.ListPetsFor(ctx, uid, shares)
+	for _, e := range s.endings(ctx, pets, 30) {
 		if e.DaysLeft < 0 || !s.once(ctx, fmt.Sprintf("ending:%d:%s:%d:%s:%s", uid, e.Kind, e.PetID, e.Title, e.Until)) {
 			continue
 		}
-		s.publish(ctx, uid, "pets.ending", "pet:"+itoa(e.PetID), map[string]any{"kind": e.Kind, "pet_id": e.PetID, "pet": e.Pet, "title": e.Title, "until": e.Until})
+		if e.mine {
+			s.publish(ctx, uid, "pets.ending", "pet:"+itoa(e.PetID), map[string]any{"kind": e.Kind, "pet_id": e.PetID, "pet": e.Pet, "title": e.Title, "until": e.Until})
+		}
 		if st.NotifyEnding {
 			what := e.Pet + "'s " + strings.ToLower(e.Title)
 			if e.Kind == "insurance" {
@@ -109,7 +122,7 @@ func (s *Server) dailyCheck(ctx context.Context, uid int64, st store.Settings, n
 		}
 	}
 	if st.NotifyAway {
-		away, _ := s.tripsAway(ctx, uid, 14)
+		away, _ := s.tripsAway(ctx, uid, shares, 14)
 		for _, t := range away {
 			if t.DaysUntil < 0 || !s.once(ctx, fmt.Sprintf("away:%d:%d:%s", uid, t.TripID, t.Start)) {
 				continue
@@ -135,6 +148,18 @@ func (s *Server) dailyCheck(ctx context.Context, uid int64, st store.Settings, n
 		return body, false
 	}
 	return body, true
+}
+
+// careLine is one line of the daily message.
+func careLine(j store.Care) string {
+	name := careTitle(j)
+	switch j.Status {
+	case store.StatusOverdue:
+		return fmt.Sprintf("• %s — overdue by %d %s", name, -j.DaysLeft, dayWord(-j.DaysLeft))
+	case store.StatusDue:
+		return "• " + name + " — due today"
+	}
+	return fmt.Sprintf("• %s — due in %d %s", name, j.DaysLeft, dayWord(j.DaysLeft))
 }
 
 func dayWord(n int) string {

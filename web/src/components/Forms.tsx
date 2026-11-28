@@ -2,6 +2,7 @@
 // or sitter, and papers kept with them.
 import React, { useEffect, useState } from 'react'
 import { api, V1 } from '../lib/api'
+import { ShareSelect } from '../pocket-ui/ShareSelect'
 import { useApp } from '../lib/app-context'
 import { announceChange, useData } from '../lib/data'
 import { todayISO } from '../lib/format'
@@ -246,7 +247,8 @@ export function PetModal({ pet, onClose, onSaved }: { pet?: Pet; onClose: () => 
   const [f, setF] = useState({ name: pet?.name || '', species: pet?.species || 'dog', breed: pet?.breed || '', sex: pet?.sex || '', neutered: !!pet?.neutered, born_on: pet?.born_on || '',
     color: pet?.color || '', microchip: pet?.microchip || '', passport_no: pet?.passport_no || '', food: pet?.food || '', allergies: pet?.allergies || '', conditions: pet?.conditions || '',
     insurer: pet?.insurer || '', policy_no: pet?.policy_no || '', insured_until: pet?.insured_until || '', vet_id: pet?.vet_id ?? (pros.filter(p => p.role === 'vet').length === 1 ? pros.find(p => p.role === 'vet')!.id : null),
-    currency: pet?.currency || settings?.currency || 'EUR', money_tag: pet?.money_tag || '', notes: pet?.notes || '', passed_on: pet?.passed_on || '', archived: !!pet?.archived })
+    currency: pet?.currency || settings?.currency || 'EUR', money_tag: pet?.money_tag || '', notes: pet?.notes || '', passed_on: pet?.passed_on || '', archived: !!pet?.archived,
+    share: pet?.share || '' })
   const [busy, setBusy] = useState(false)
   const save = async (e: React.FormEvent) => {
     e.preventDefault(); setBusy(true)
@@ -289,6 +291,8 @@ export function PetModal({ pet, onClose, onSaved }: { pet?: Pet; onClose: () => 
           <Field label="Insured until"><input type="date" value={f.insured_until} onChange={e => setF({ ...f, insured_until: e.target.value })} /></Field>
         </div>
         <Field label="Notes"><textarea rows={3} value={f.notes} onChange={e => setF({ ...f, notes: e.target.value })} placeholder="Afraid of fireworks, the key to the garden gate, how she likes her walks" /></Field>
+        <ShareSelect value={f.share} onChange={share => setF({ ...f, share })} />
+        {f.share && <p className="muted small">They can see {f.name || 'the pet'}, mark care done, log and weigh. Changing {f.name || 'the pet'} and the care plan stays with you.</p>}
         <div className="two-col tight">
           <Field label="Currency"><input value={f.currency} onChange={e => setF({ ...f, currency: e.target.value.toUpperCase() })} maxLength={3} required /></Field>
           {settings && settings.money_mode !== 'off' && <Field label="Tag on Pocket Money bookings (optional)"><input value={f.money_tag} onChange={e => setF({ ...f, money_tag: e.target.value })} placeholder={f.name.toLowerCase() || 'luna'} maxLength={40} /></Field>}
